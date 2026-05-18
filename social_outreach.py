@@ -162,15 +162,57 @@ def _oauth1_header(method: str, url: str, params: dict, consumer_key: str, consu
     return {"Authorization": header, "Content-Type": "application/json"}
 
 
+def _twitter_credentials() -> dict[str, str]:
+    """
+    X / Twitter developer portal mapping:
+      TWITTER_API_KEY          = Consumer Key (API Key)
+      TWITTER_API_SECRET       = Secret Key (API Secret)
+      TWITTER_BEARER_TOKEN     = Bearer Token (read-only; not used for posting)
+      TWITTER_ACCESS_TOKEN     = Access Token
+      TWITTER_ACCESS_SECRET    = Access Secret (Access Token Secret)
+    """
+    return {
+        "consumer_key": (
+            os.getenv("TWITTER_API_KEY", "").strip()
+            or os.getenv("TWITTER_CONSUMER_KEY", "").strip()
+        ),
+        "consumer_secret": (
+            os.getenv("TWITTER_API_SECRET", "").strip()
+            or os.getenv("TWITTER_CONSUMER_SECRET", "").strip()
+        ),
+        "bearer_token": os.getenv("TWITTER_BEARER_TOKEN", "").strip(),
+        "access_token": os.getenv("TWITTER_ACCESS_TOKEN", "").strip(),
+        "access_secret": (
+            os.getenv("TWITTER_ACCESS_SECRET", "").strip()
+            or os.getenv("TWITTER_ACCESS_TOKEN_SECRET", "").strip()
+        ),
+    }
+
+
+def twitter_configured() -> bool:
+    creds = _twitter_credentials()
+    return bool(
+        creds["consumer_key"]
+        and creds["consumer_secret"]
+        and creds["access_token"]
+        and creds["access_secret"]
+    )
+
+
 def _post_twitter(body: str) -> tuple[bool, str, str | None]:
-    ck = os.getenv("TWITTER_API_KEY", "").strip() or os.getenv("TWITTER_CONSUMER_KEY", "").strip()
-    cs = os.getenv("TWITTER_API_SECRET", "").strip() or os.getenv("TWITTER_CONSUMER_SECRET", "").strip()
-    at = os.getenv("TWITTER_ACCESS_TOKEN", "").strip()
-    ats = os.getenv("TWITTER_ACCESS_TOKEN_SECRET", "").strip()
-    if not all([ck, cs, at, ats]):
+    creds = _twitter_credentials()
+    if not twitter_configured():
         return False, "twitter_credentials_missing", None
     url = "https://api.twitter.com/2/tweets"
-    headers = _oauth1_header("POST", url, {}, ck, cs, at, ats)
+    headers = _oauth1_header(
+        "POST",
+        url,
+        {},
+        creds["consumer_key"],
+        creds["consumer_secret"],
+        creds["access_token"],
+        creds["access_secret"],
+    )
     resp = requests.post(url, headers=headers, json={"text": body[:280]}, timeout=25)
     if resp.status_code < 300:
         tid = (resp.json() or {}).get("data", {}).get("id")
