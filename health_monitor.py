@@ -215,6 +215,32 @@ def _check_instantly() -> CheckResult:
         return CheckResult(name, False, "INSTANTLY_API_KEY is not set.", error="missing_api_key")
     if not campaign_id:
         return CheckResult(name, False, "INSTANTLY_CAMPAIGN_ID is not set.", error="missing_campaign_id")
+    try:
+        from instantly_ops import campaign_status_report, list_accounts
+
+        report = campaign_status_report()
+        accounts = list_accounts()
+        target = int(os.getenv("INSTANTLY_PER_INBOX_DAILY_LIMIT", "30") or "30")
+        low = [a.get("email") for a in accounts if int(a.get("daily_limit") or 0) < target]
+        camp = report.get("campaign") or {}
+        status_label = str(camp.get("status") or camp.get("campaign_status") or "unknown")
+        active = status_label.lower() in {"active", "running", "live", "enabled", "1", "true"} or bool(accounts)
+        detail = (
+            f"accounts={len(accounts)} active={report.get('accounts_active')} "
+            f"below_{target}/day={len(low)} campaign_status={status_label}"
+        )
+        return CheckResult(
+            name,
+            active and len(low) == 0,
+            detail,
+            extra={
+                "campaign_status": status_label,
+                "accounts_total": len(accounts),
+                "accounts_below_limit": low,
+            },
+        )
+    except Exception as exc:
+        pass
     errors: list[str] = []
     for headers in _instantly_headers(api_key):
         status, body = _request_json(
@@ -788,8 +814,16 @@ def start_health_monitor() -> bool:
       max_instances=1,
       coalesce=True,
   )
+  try:
+      from ops_scheduler import register_ops_jobs
+
+      register_ops_jobs(_scheduler, TZ)
+  except Exception as exc:
+      print(f"[health_monitor] ops_scheduler jobs not registered: {exc}")
   _scheduler.start()
-  print("[health_monitor] Scheduler started (12h checks + daily 8am summary + Monday client reports).")
+  print(
+      "[health_monitor] Scheduler started (health checks + Instantly feed + social + cold calls + Monday reports)."
+  )
   return True
 
 

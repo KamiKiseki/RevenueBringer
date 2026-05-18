@@ -130,6 +130,12 @@ def _vapi_opening_line(lead: Lead, purpose: str) -> str:
             f"Hi {contact}, this is Elliot from AutoYield Systems. "
             "Quick one: would you like to start with the 14-day trial or the monthly plan?"
         )
+    if purpose == "cold_outbound":
+        return (
+            "Hey, is the owner or manager available? "
+            "This is Elliot calling from AutoYield Systems — "
+            "just had a quick question about getting more customers for the business."
+        )
     return (
         f"Hi {contact}, this is Elliot from AutoYield Systems. "
         "Is now a good time for a quick call?"
@@ -716,6 +722,18 @@ def vapi_webhook():
         db.add(lead)
         db.commit()
         db.refresh(lead)
+        try:
+            from cold_caller import update_attempt_from_vapi_event
+
+            update_attempt_from_vapi_event(
+                call_id=str(call_id) if call_id else None,
+                lead_id=lead.id,
+                status=call_status,
+                disposition=str(event.get("disposition") or event.get("outcome") or ""),
+                notes=str(event.get("summary") or event.get("transcript") or "")[:2000] or None,
+            )
+        except Exception:
+            pass
 
         if interested:
             if VALUE_FIRST_FUNNEL:
@@ -1335,6 +1353,19 @@ def admin_clients_referrals():
     from referral_tracking import render_admin_clients
 
     return render_admin_clients(), 200, {"Content-Type": "text/html; charset=utf-8"}
+
+
+@app.post("/ops/instantly-sync")
+@app.get("/ops/instantly-sync")
+def ops_instantly_sync():
+    """Sync Instantly account limits (30/inbox) and push queued leads to the campaign."""
+    from instantly_ops import campaign_status_report, run_instantly_maintenance
+    from outreach import feed_queued_leads_to_instantly
+
+    maintenance = run_instantly_maintenance()
+    fed = feed_queued_leads_to_instantly()
+    status = campaign_status_report()
+    return jsonify({"ok": True, "maintenance": maintenance, "leads_fed": fed, "status": status})
 
 
 @app.route("/reports/generate/<int:client_id>", methods=["GET", "POST"])

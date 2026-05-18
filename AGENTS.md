@@ -64,3 +64,4 @@ After meaningful decisions in chat, append a dated one-line note under **Changel
 - **2026-05-05** — Rewrote public Flask marketing templates (`_flask_stub/templates/index.html`, `base.html`, `contact.html`) to client-facing, non-technical AutoYield messaging.
 - **2026-05-07** — Hardened Vapi reply/tier call prompts in `server.py` to use concise non-monologue instructions and explicit `first_message` for webhook routers.
 - **2026-05-15** — Customer referral tracking: `referral_clicks`, `referral_vouchers`, `Lead.client_slug`, `/ref/{slug}` landing + conversion redirect, voucher redeem on client dashboard, proof/admin referral stats (`referral_tracking.py`).
+- **2026-05-15** — Instantly ops (`instantly_ops.py`, `/ops/instantly-sync`), social outreach (`social_outreach.py`), Elliot cold caller (`cold_caller.py`); jobs via `ops_scheduler` on health monitor APScheduler.

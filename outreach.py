@@ -23,25 +23,42 @@ from templates import build_ceo_outreach_templates
 INSTANTLY_API_URL = "https://api.instantly.ai/api/v2/leads"
 
 
+def _instantly_lead_payload(lead: Lead, campaign_id: str) -> dict:
+    owner = (lead.owner_name or lead.business_name or "").strip()
+    parts = owner.split()
+    first = parts[0] if parts else "there"
+    last = " ".join(parts[1:]) if len(parts) > 1 else ""
+    email = (lead.email or "").strip()
+    base = {
+        "email": email,
+        "first_name": first,
+        "last_name": last,
+        "phone": lead.phone or "",
+        "company_name": lead.business_name,
+        "website": lead.website or "",
+        "skip_if_in_campaign": True,
+        "custom_variables": {
+            "niche": lead.niche or "",
+            "lead_id": str(lead.id),
+            "owner_name": owner,
+            "business_name": lead.business_name or "",
+            "correlation_id": lead.correlation_id or "",
+        },
+    }
+    # v2 OpenAPI uses `campaign`; legacy payloads used campaign_id.
+    return {**base, "campaign": campaign_id, "campaign_id": campaign_id}
+
+
 def push_lead_to_instantly(lead: Lead) -> tuple[bool, str]:
     api_key = os.getenv("INSTANTLY_API_KEY", "")
     campaign_id = os.getenv("INSTANTLY_CAMPAIGN_ID", "")
     if not api_key or not campaign_id:
         return False, "missing_instantly_config"
 
-    payload = {
-        "campaign_id": campaign_id,
-        "email": (lead.email or "").strip(),
-        "first_name": (lead.owner_name or lead.business_name).split(" ")[0],
-        "last_name": "",
-        "phone": lead.phone or "",
-        "company_name": lead.business_name,
-        "website": lead.website or "",
-        "custom_variables": {"niche": lead.niche, "lead_id": str(lead.id)},
-    }
-    if not payload["email"]:
+    if not (lead.email or "").strip():
         return False, "missing_email_required_for_instantly"
-    # Instantly auth varies across accounts/endpoints. Try common header formats.
+
+    payload = _instantly_lead_payload(lead, campaign_id)
     header_options = [
         {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
         {"Authorization": api_key, "Content-Type": "application/json"},
@@ -56,9 +73,31 @@ def push_lead_to_instantly(lead: Lead) -> tuple[bool, str]:
         body = (response.text or "").strip()
         errors.append(f"{response.status_code}:{body[:120]}")
     detail = " | ".join(errors)[:240]
-    if not detail:
-        detail = "instantly_push_failed"
-    return False, detail
+    return False, detail or "instantly_push_failed"
+
+
+def feed_queued_leads_to_instantly(*, max_leads: int | None = None) -> int:
+    """Push queued leads until daily cap or max_leads; runs Instantly maintenance first."""
+    try:
+        from instantly_ops import run_instantly_maintenance
+
+        run_instantly_maintenance()
+    except Exception:
+        pass
+    cap = max_leads
+    if cap is None:
+        inboxes = int(os.getenv("INSTANTLY_TARGET_INBOXES", "5") or "5")
+        per_inbox = int(os.getenv("INSTANTLY_PER_INBOX_DAILY_LIMIT", "30") or "30")
+        cap = inboxes * per_inbox
+    prev = os.environ.get("OUTREACH_DAILY_CAP")
+    os.environ["OUTREACH_DAILY_CAP"] = str(cap)
+    try:
+        return process_queued_leads(simulate=False)
+    finally:
+        if prev is None:
+            os.environ.pop("OUTREACH_DAILY_CAP", None)
+        else:
+            os.environ["OUTREACH_DAILY_CAP"] = prev
 
 
 def _ensure_correlation(lead: Lead) -> str:
@@ -188,7 +227,10 @@ def _enqueue_followup(lead: Lead, delay_days: int = 2) -> None:
 
 
 def process_queued_leads(simulate: bool = False) -> int:
-    daily_cap = int(os.getenv("OUTREACH_DAILY_CAP", "50") or "50")
+    inboxes = int(os.getenv("INSTANTLY_TARGET_INBOXES", "5") or "5")
+    per_inbox = int(os.getenv("INSTANTLY_PER_INBOX_DAILY_LIMIT", "30") or "30")
+    default_cap = str(inboxes * per_inbox)
+    daily_cap = int(os.getenv("OUTREACH_DAILY_CAP", default_cap) or default_cap)
     day_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
     sent_count = 0
     transport = (os.getenv("OUTREACH_TRANSPORT", "instantly").strip().lower() or "instantly")
