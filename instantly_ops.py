@@ -115,7 +115,9 @@ def sync_sending_limits(
             warmup["increment"] = "disabled"
             warmup["limit"] = daily_limit
             patch["warmup"] = warmup
-        status, body = instantly_request("PATCH", f"/accounts/{email}", json_body=patch)
+        from urllib.parse import quote
+
+        status, body = instantly_request("PATCH", f"/accounts/{quote(email, safe='')}", json_body=patch)
         row["patch_status"] = status
         row["patch_ok"] = status < 300
         if status < 300:
@@ -124,7 +126,7 @@ def sync_sending_limits(
             report["errors"].append(f"{email}: {body}")
         st = acct.get("status")
         if resume_paused and st in {2, 3, "2", "3", "paused"}:
-            r_status, _ = instantly_request("POST", f"/accounts/{email}/resume")
+            r_status, _ = instantly_request("POST", f"/accounts/{quote(email, safe='')}/resume")
             row["resume_status"] = r_status
             if r_status < 300:
                 report["resumed"] += 1

@@ -76,14 +76,15 @@ def push_lead_to_instantly(lead: Lead) -> tuple[bool, str]:
     return False, detail or "instantly_push_failed"
 
 
-def feed_queued_leads_to_instantly(*, max_leads: int | None = None) -> int:
-    """Push queued leads until daily cap or max_leads; runs Instantly maintenance first."""
-    try:
-        from instantly_ops import run_instantly_maintenance
+def feed_queued_leads_to_instantly(*, max_leads: int | None = None, run_maintenance: bool = True) -> int:
+    """Push queued leads until daily cap or max_leads; optionally runs Instantly maintenance first."""
+    if run_maintenance:
+        try:
+            from instantly_ops import run_instantly_maintenance
 
-        run_instantly_maintenance()
-    except Exception:
-        pass
+            run_instantly_maintenance()
+        except Exception:
+            pass
     cap = max_leads
     if cap is None:
         inboxes = int(os.getenv("INSTANTLY_TARGET_INBOXES", "5") or "5")

@@ -1359,13 +1359,23 @@ def admin_clients_referrals():
 @app.get("/ops/instantly-sync")
 def ops_instantly_sync():
     """Sync Instantly account limits (30/inbox) and push queued leads to the campaign."""
-    from instantly_ops import campaign_status_report, run_instantly_maintenance
-    from outreach import feed_queued_leads_to_instantly
+    import json
 
-    maintenance = run_instantly_maintenance()
-    fed = feed_queued_leads_to_instantly()
-    status = campaign_status_report()
-    return jsonify({"ok": True, "maintenance": maintenance, "leads_fed": fed, "status": status})
+    try:
+        from instantly_ops import campaign_status_report, run_instantly_maintenance
+        from outreach import feed_queued_leads_to_instantly
+
+        maintenance = run_instantly_maintenance()
+        batch = int(os.getenv("INSTANTLY_SYNC_LEAD_BATCH", "25") or "25")
+        fed = feed_queued_leads_to_instantly(max_leads=batch, run_maintenance=False)
+        status = campaign_status_report()
+        payload = {"ok": True, "maintenance": maintenance, "leads_fed": fed, "status": status}
+        return app.response_class(
+            json.dumps(payload, default=str),
+            mimetype="application/json",
+        )
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
 
 
 @app.route("/reports/generate/<int:client_id>", methods=["GET", "POST"])
