@@ -1358,17 +1358,20 @@ def admin_clients_referrals():
 @app.post("/ops/instantly-sync")
 @app.get("/ops/instantly-sync")
 def ops_instantly_sync():
-    """Sync Instantly account limits (30/inbox) and push queued leads to the campaign."""
+    """Sync Instantly account limits (30/inbox); optional ?feed=1 pushes a small lead batch."""
     import json
 
     try:
         from instantly_ops import campaign_status_report, run_instantly_maintenance
-        from outreach import feed_queued_leads_to_instantly
 
         maintenance = run_instantly_maintenance()
-        batch = int(os.getenv("INSTANTLY_SYNC_LEAD_BATCH", "25") or "25")
-        fed = feed_queued_leads_to_instantly(max_leads=batch, run_maintenance=False)
         status = campaign_status_report()
+        fed = 0
+        if request.method == "POST" or request.args.get("feed", "").strip().lower() in {"1", "true", "yes"}:
+            from outreach import feed_queued_leads_to_instantly
+
+            batch = int(os.getenv("INSTANTLY_SYNC_LEAD_BATCH", "10") or "10")
+            fed = feed_queued_leads_to_instantly(max_leads=batch, run_maintenance=False)
         payload = {"ok": True, "maintenance": maintenance, "leads_fed": fed, "status": status}
         return app.response_class(
             json.dumps(payload, default=str),
