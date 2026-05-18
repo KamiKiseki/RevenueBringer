@@ -76,6 +76,12 @@ def list_accounts() -> list[dict[str, Any]]:
     return _unwrap_list(body)
 
 
+def _api_probe() -> dict[str, Any]:
+    """Quick auth check for ops reporting."""
+    status, body = instantly_request("GET", "/accounts", params={"limit": 1})
+    return {"status": status, "body": body if status >= 300 else "ok"}
+
+
 def get_campaign(campaign_id: str | None = None) -> dict[str, Any]:
     cid = (campaign_id or os.getenv("INSTANTLY_CAMPAIGN_ID", "")).strip()
     if not cid:
@@ -145,7 +151,7 @@ def activate_campaign(campaign_id: str | None = None) -> dict[str, Any]:
     cid = _normalize_campaign_id(campaign_id)
     if not cid:
         return {"ok": False, "error": "missing_campaign_id"}
-    status, body = instantly_request("POST", f"/campaigns/{cid}/activate")
+    status, body = instantly_request("POST", f"/campaigns/{cid}/activate", json_body={})
     if status < 300:
         return {"ok": True, "activate_status": status, "body": body}
     for payload in ({"status": 1},):
@@ -176,10 +182,12 @@ def run_instantly_maintenance() -> dict[str, Any]:
     """Full sync: limits, resume, activate campaign, status snapshot."""
     from models import log_system_event
 
+    probe = _api_probe()
     limits = sync_sending_limits()
     activated = activate_campaign()
     status = campaign_status_report()
     summary = {
+        "api_probe": probe,
         "limits": limits,
         "campaign_activate": activated,
         "status": status,
