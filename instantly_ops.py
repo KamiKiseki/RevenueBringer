@@ -178,6 +178,22 @@ def campaign_status_report() -> dict[str, Any]:
     }
 
 
+def sync_campaign_deliverability(campaign_id: str | None = None) -> dict[str, Any]:
+    """Plain-text sending, no link tracking (better inbox placement). Open tracking optional."""
+    cid = _normalize_campaign_id(campaign_id)
+    if not cid:
+        return {"ok": False, "error": "missing_campaign_id"}
+    open_track = os.getenv("INSTANTLY_OPEN_TRACKING", "true").strip().lower() in {"1", "true", "yes"}
+    patch = {
+        "text_only": True,
+        "first_email_text_only": True,
+        "link_tracking": False,
+        "open_tracking": open_track,
+    }
+    status, body = instantly_request("PATCH", f"/campaigns/{cid}", json_body=patch)
+    return {"ok": status < 300, "patch_status": status, "patch": patch, "body": body}
+
+
 def run_instantly_maintenance() -> dict[str, Any]:
     """Full sync: limits, resume, activate campaign, status snapshot."""
     from models import log_system_event
@@ -185,11 +201,13 @@ def run_instantly_maintenance() -> dict[str, Any]:
     probe = _api_probe()
     limits = sync_sending_limits()
     activated = activate_campaign()
+    deliverability = sync_campaign_deliverability()
     status = campaign_status_report()
     summary = {
         "api_probe": probe,
         "limits": limits,
         "campaign_activate": activated,
+        "campaign_deliverability": deliverability,
         "status": status,
     }
     try:

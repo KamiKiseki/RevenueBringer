@@ -256,6 +256,8 @@ def process_queued_leads(simulate: bool = False) -> int:
                 break
             if is_suppressed(lead):
                 continue
+            if instantly_allowed and not (lead.email or "").strip():
+                continue
             ok_instantly = False
             instantly_info = "disabled"
             if instantly_allowed:

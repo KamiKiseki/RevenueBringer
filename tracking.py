@@ -25,7 +25,7 @@ def verified_inbound_reply_clause():
             and_(
                 prior_out.lead_id == MessageEvent.lead_id,
                 prior_out.direction == "outbound",
-                prior_out.channel == "email",
+                prior_out.channel.in_(("email", "instantly")),
                 prior_out.status == MessageStatus.SENT,
                 prior_out.created_at < MessageEvent.created_at,
             )
@@ -43,7 +43,7 @@ def orphan_replied_message_event_clause():
         and_(
             prior_out.lead_id == MessageEvent.lead_id,
             prior_out.direction == "outbound",
-            prior_out.channel == "email",
+            prior_out.channel.in_(("email", "instantly")),
             prior_out.status == MessageStatus.SENT,
             prior_out.created_at < MessageEvent.created_at,
         )

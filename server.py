@@ -925,6 +925,17 @@ def compliance_optout():
         return jsonify({"ok": True, "suppressed": True})
 
 
+@app.post("/webhooks/instantly")
+def instantly_webhook():
+    """Instantly events: reply_received, email_opened, email_bounced, etc."""
+    payload = request.get_json(force=True, silent=True) or {}
+    from instantly_webhooks import handle_instantly_webhook
+
+    result = handle_instantly_webhook(payload)
+    status = 200 if result.get("ok") else 404
+    return jsonify(result), status
+
+
 @app.post("/webhooks/reply")
 def reply_webhook():
     """
@@ -1353,6 +1364,44 @@ def admin_clients_referrals():
     from referral_tracking import render_admin_clients
 
     return render_admin_clients(), 200, {"Content-Type": "text/html; charset=utf-8"}
+
+
+@app.get("/ops/email-health")
+def ops_email_health():
+    """DNS + DB engagement snapshot for deliverability debugging."""
+    import json
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    from scripts.email_engagement_report import collect_engagement
+
+    root = Path(__file__).resolve().parent
+    dns_proc = subprocess.run(
+        [sys.executable, str(root / "scripts" / "deliverability_report.py")],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        cwd=str(root),
+    )
+    dns = {}
+    try:
+        dns = json.loads(dns_proc.stdout or "{}")
+    except Exception:
+        dns = {"raw": (dns_proc.stdout or dns_proc.stderr or "")[:500]}
+    base = os.getenv("PUBLIC_BASE_URL", "https://autoyieldsystems.com").rstrip("/")
+    return jsonify(
+        {
+            "dns": dns,
+            "engagement": collect_engagement(),
+            "instantly_webhook_url": f"{base}/webhooks/instantly",
+            "actions": [
+                "Register webhook URL in Instantly dashboard (Settings → Webhooks).",
+                "Run GET /ops/instantly-sync to apply text-only + limit fixes.",
+                "Enrich QUEUED leads missing email before expecting sends.",
+            ],
+        }
+    )
 
 
 @app.post("/ops/instantly-sync")
