@@ -133,6 +133,8 @@ def main() -> int:
         if key not in desired and key not in railway_user_keys and key not in missing_both:
             missing_both.append(key)
 
+    # Hint: run scripts/ensure_railway_env.py to create all template keys on Railway.
+
     print(
         json.dumps(
             {
