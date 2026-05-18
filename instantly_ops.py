@@ -11,6 +11,13 @@ import requests
 INSTANTLY_BASE = "https://api.instantly.ai/api/v2"
 
 
+def _normalize_campaign_id(campaign_id: str | None = None) -> str:
+    raw = (campaign_id or os.getenv("INSTANTLY_CAMPAIGN_ID", "")).strip()
+    if "/" in raw:
+        raw = raw.split("/", 1)[0].strip()
+    return raw
+
+
 def _headers(api_key: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
 
@@ -135,14 +142,13 @@ def sync_sending_limits(
 
 
 def activate_campaign(campaign_id: str | None = None) -> dict[str, Any]:
-    cid = (campaign_id or os.getenv("INSTANTLY_CAMPAIGN_ID", "")).strip()
+    cid = _normalize_campaign_id(campaign_id)
     if not cid:
         return {"ok": False, "error": "missing_campaign_id"}
-    for payload in (
-        {"status": 1},
-        {"status": "active"},
-        {"campaign_status": "active"},
-    ):
+    status, body = instantly_request("POST", f"/campaigns/{cid}/activate")
+    if status < 300:
+        return {"ok": True, "activate_status": status, "body": body}
+    for payload in ({"status": 1},):
         status, body = instantly_request("PATCH", f"/campaigns/{cid}", json_body=payload)
         if status < 300:
             return {"ok": True, "patch_status": status, "body": body}
