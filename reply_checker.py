@@ -99,8 +99,9 @@ def _connect_imap() -> imaplib.IMAP4_SSL:
     user = _smtp_user()
     password = (os.getenv("SMTP_PASSWORD") or "").strip()
     if not host or not user or not password:
-        raise RuntimeError("missing_imap_credentials (SMTP_HOST, SMTP_USER/SMTP_USERNAME, SMTP_PASSWORD)")
+        raise RuntimeError("missing_imap_credentials (SMTP_HOST/IMAP_HOST, SMTP_USER, SMTP_PASSWORD)")
     port = _imap_port()
+    print(f"[ops] Reply checker: connecting IMAP {host}:{port} as {user}")
     client = imaplib.IMAP4_SSL(host, port)
     client.login(user, password)
     return client
