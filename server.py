@@ -1347,6 +1347,17 @@ def ops_email_health():
     )
 
 
+@app.get("/ops/reply-check")
+def ops_reply_check():
+    """Run IMAP reply scan once (same as scheduled job)."""
+    try:
+        from reply_checker import check_mail_replies
+
+        return jsonify(check_mail_replies())
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
 @app.post("/ops/instantly-sync")
 @app.get("/ops/instantly-sync")
 def ops_instantly_sync():
