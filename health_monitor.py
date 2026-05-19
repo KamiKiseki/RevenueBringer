@@ -822,7 +822,7 @@ def start_health_monitor() -> bool:
       print(f"[health_monitor] ops_scheduler jobs not registered: {exc}")
   _scheduler.start()
   print(
-      "[health_monitor] Scheduler started (health checks + Instantly feed + social + cold calls + Monday reports)."
+      "[health_monitor] Scheduler started (health, Instantly resume/feed, IMAP replies, social, cold calls, Monday reports)."
   )
   return True
 

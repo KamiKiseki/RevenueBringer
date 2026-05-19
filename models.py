@@ -48,6 +48,7 @@ class Base(DeclarativeBase):
 class LeadStatus(str, Enum):
     QUEUED = "queued"
     EMAILED = "emailed"
+    REPLIED = "replied"
     PAID = "paid"
     DELIVERED = "delivered"
     ACTIVE_CLIENT = "active_client"

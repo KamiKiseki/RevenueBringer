@@ -37,7 +37,7 @@ def process_due_followups(simulate: bool = False) -> int:
                 job.status = "cancelled"
                 session.add(job)
                 continue
-            if lead.status in (LeadStatus.PAID, LeadStatus.ACTIVE_CLIENT):
+            if lead.status in (LeadStatus.PAID, LeadStatus.ACTIVE_CLIENT, LeadStatus.REPLIED):
                 job.status = "cancelled"
                 session.add(job)
                 continue

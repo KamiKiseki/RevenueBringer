@@ -940,86 +940,29 @@ def instantly_webhook():
 def reply_webhook():
     """
     Generic inbound webhook for email/SMS provider callbacks.
-    Use this to mark replies and auto-stop follow-up pressure.
+    Marks reply, stops follow-ups, triggers Elliot via Vapi when a phone is on file.
     """
+    from inbound_reply_handler import process_inbound_reply
+
     payload = request.get_json(force=True, silent=True) or {}
-    cid = (payload.get("correlation_id") or "").strip()
+    cid = (payload.get("correlation_id") or "").strip() or None
     provider_message_id = (payload.get("provider_message_id") or "").strip() or None
     body = (payload.get("body") or "").strip()
     email = (payload.get("email") or "").strip() or None
     phone = (payload.get("phone") or "").strip() or None
-    lower = body.lower()
-    is_optout = any(x in lower for x in ["stop", "unsubscribe", "opt out", "do not contact"])
 
-    with get_session() as db:
-        lead = None
-        if cid:
-            lead = db.query(Lead).filter(Lead.correlation_id == cid).first()
-        if lead is None and email:
-            lead = db.query(Lead).filter(Lead.email == email).first()
-        if lead is None and phone:
-            lead = db.query(Lead).filter(Lead.phone == phone).first()
-        if lead is None:
-            return jsonify({"ok": False, "error": "lead not found"}), 404
-
-        evt = MessageEvent(
-            correlation_id=lead.correlation_id,
-            lead_id=lead.id,
-            channel="email" if email else "sms",
-            direction="inbound",
-            status=MessageStatus.REPLIED,
-            body=body[:5000],
-            provider_message_id=provider_message_id,
-        )
-        db.add(evt)
-        _append_lead_log(lead, "REPLY", "Inbound reply captured")
-        db.add(lead)
-        log_system_event(
-            source="vapi",
-            action="reply_webhook_eval",
-            detail=f"email={email or lead.email or ''} phone_present={bool(lead.phone)} is_optout={is_optout}",
-            level="info",
-            correlation_id=lead.correlation_id,
-        )
-
-        # Trigger Elliot via Vapi on non-opt-out replies.
-        if not is_optout and lead.phone:
-            try:
-                prompt = (
-                    _vapi_concise_instruction(lead, "email_reply")
-                )
-                ok = _trigger_vapi_call(lead, prompt, purpose="email_reply")
-                log_system_event(
-                    source="vapi",
-                    action="trigger_from_email_reply",
-                    detail=(
-                        f"timestamp={_stamp()} email={email or lead.email or ''} phone={lead.phone or ''} "
-                        f"status={'success' if ok else 'failed'}"
-                    ),
-                    level="info" if ok else "warn",
-                    correlation_id=lead.correlation_id,
-                )
-            except Exception as exc:
-                _append_lead_log(lead, "CALL", f"Vapi trigger error from email reply: {exc}")
-                _record_error("vapi", "trigger_from_email_reply", exc, correlation_id=lead.correlation_id)
-                db.add(lead)
-
-        if is_optout:
-            db.add(
-                SuppressionEntry(
-                    correlation_id=lead.correlation_id,
-                    email=lead.email,
-                    phone=lead.phone,
-                    reason="opt_out_keyword",
-                    source="inbound_reply",
-                    active=True,
-                )
-            )
-            _append_lead_log(lead, "COMPLIANCE", "Auto-suppressed from STOP/UNSUBSCRIBE keyword")
-            db.add(lead)
-
-        db.commit()
-        return jsonify({"ok": True, "optout": is_optout})
+    result = process_inbound_reply(
+        email=email,
+        body=body,
+        correlation_id=cid,
+        phone=phone,
+        provider_message_id=provider_message_id,
+        channel="email" if email else "sms",
+        source="webhook",
+    )
+    if not result.get("ok"):
+        return jsonify(result), 404
+    return jsonify(result)
 
 
 @app.post("/automation/start")

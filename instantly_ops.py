@@ -147,6 +147,13 @@ def sync_sending_limits(
     return report
 
 
+def resume_instantly_sending(campaign_id: str | None = None) -> dict[str, Any]:
+    """Resume paused inboxes and re-activate campaign so sending is not stuck paused."""
+    limits = sync_sending_limits(resume_paused=True)
+    activated = activate_campaign(campaign_id)
+    return {"limits": limits, "campaign_activate": activated}
+
+
 def activate_campaign(campaign_id: str | None = None) -> dict[str, Any]:
     cid = _normalize_campaign_id(campaign_id)
     if not cid:
@@ -199,8 +206,9 @@ def run_instantly_maintenance() -> dict[str, Any]:
     from models import log_system_event
 
     probe = _api_probe()
-    limits = sync_sending_limits()
-    activated = activate_campaign()
+    resume = resume_instantly_sending()
+    limits = resume.get("limits") or {}
+    activated = resume.get("campaign_activate") or {}
     deliverability = sync_campaign_deliverability()
     status = campaign_status_report()
     summary = {

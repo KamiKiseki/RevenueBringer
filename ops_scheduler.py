@@ -25,6 +25,31 @@ def register_ops_jobs(scheduler, tz) -> None:
         except Exception as exc:
             print(f"[ops] Instantly maintenance failed: {exc}")
 
+    def _instantly_resume():
+        try:
+            from instantly_ops import resume_instantly_sending
+
+            summary = resume_instantly_sending()
+            resumed = (summary.get("limits") or {}).get("resumed", 0)
+            activated = (summary.get("campaign_activate") or {}).get("ok")
+            print(f"[ops] Instantly resume: resumed={resumed} campaign_active={activated}")
+        except Exception as exc:
+            print(f"[ops] Instantly resume failed: {exc}")
+
+    def _reply_check():
+        if os.getenv("REPLY_CHECKER_ENABLED", "true").strip().lower() in {"0", "false", "no"}:
+            return
+        try:
+            from reply_checker import check_mail_replies
+
+            summary = check_mail_replies()
+            print(
+                f"[ops] Reply checker: scanned={summary.get('scanned')} "
+                f"processed={summary.get('processed')}"
+            )
+        except Exception as exc:
+            print(f"[ops] Reply checker failed: {exc}")
+
     def _social():
         if os.getenv("SOCIAL_OUTREACH_ENABLED", "true").strip().lower() in {"0", "false", "no"}:
             return
@@ -54,9 +79,25 @@ def register_ops_jobs(scheduler, tz) -> None:
         coalesce=True,
     )
     scheduler.add_job(
+        _instantly_resume,
+        IntervalTrigger(minutes=int(os.getenv("INSTANTLY_FEED_INTERVAL_MINUTES", "30") or "30")),
+        id="instantly_resume_sending",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
+    scheduler.add_job(
         _instantly_feed,
         IntervalTrigger(minutes=int(os.getenv("INSTANTLY_FEED_INTERVAL_MINUTES", "30") or "30")),
         id="instantly_feed_leads",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
+    scheduler.add_job(
+        _reply_check,
+        IntervalTrigger(minutes=int(os.getenv("REPLY_CHECK_INTERVAL_MINUTES", "30") or "30")),
+        id="imap_reply_checker",
         replace_existing=True,
         max_instances=1,
         coalesce=True,
@@ -82,4 +123,6 @@ def register_ops_jobs(scheduler, tz) -> None:
         max_instances=1,
         coalesce=True,
     )
-    print("[ops_scheduler] Registered Instantly feed/maintenance, social, and cold-call jobs.")
+    print(
+        "[ops_scheduler] Registered Instantly resume/feed/maintenance, IMAP reply checker, social, cold-call."
+    )

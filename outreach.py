@@ -80,8 +80,9 @@ def feed_queued_leads_to_instantly(*, max_leads: int | None = None, run_maintena
     """Push queued leads until daily cap or max_leads; optionally runs Instantly maintenance first."""
     if run_maintenance:
         try:
-            from instantly_ops import run_instantly_maintenance
+            from instantly_ops import resume_instantly_sending, run_instantly_maintenance
 
+            resume_instantly_sending()
             run_instantly_maintenance()
         except Exception:
             pass
@@ -255,6 +256,8 @@ def process_queued_leads(simulate: bool = False) -> int:
             if sent_count >= remaining_today:
                 break
             if is_suppressed(lead):
+                continue
+            if lead.status == LeadStatus.REPLIED:
                 continue
             if instantly_allowed and not (lead.email or "").strip():
                 continue
