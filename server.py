@@ -1938,6 +1938,13 @@ def handle_404(_e):
 init_db()
 
 try:
+    from instantly_ops import resume_instantly_sending
+
+    resume_instantly_sending(trigger="startup")
+except Exception as exc:
+    print(f"[ops] Instantly resume failed at startup: {exc}")
+
+try:
     from health_monitor import start_health_monitor
 
     start_health_monitor()

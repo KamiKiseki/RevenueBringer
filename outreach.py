@@ -82,7 +82,7 @@ def feed_queued_leads_to_instantly(*, max_leads: int | None = None, run_maintena
         try:
             from instantly_ops import resume_instantly_sending, run_instantly_maintenance
 
-            resume_instantly_sending()
+            resume_instantly_sending(trigger="feed")
             run_instantly_maintenance()
         except Exception:
             pass

@@ -4,6 +4,7 @@ Instantly.ai v2 helpers: account limits, campaign health, lead push diagnostics.
 from __future__ import annotations
 
 import os
+from datetime import datetime, timezone
 from typing import Any
 
 import requests
@@ -82,6 +83,24 @@ def _api_probe() -> dict[str, Any]:
     return {"status": status, "body": body if status >= 300 else "ok"}
 
 
+def _account_is_active(status: Any) -> bool:
+    if status is True:
+        return True
+    if status is None:
+        return False
+    s = str(status).strip().lower()
+    return s in {"1", "active", "connected", "ok"}
+
+
+def _campaign_status_label(campaign: dict[str, Any]) -> str:
+    if not campaign:
+        return "unknown"
+    for key in ("status", "campaign_status", "state"):
+        if key in campaign and campaign[key] is not None:
+            return str(campaign[key])
+    return "unknown"
+
+
 def get_campaign(campaign_id: str | None = None) -> dict[str, Any]:
     cid = (campaign_id or os.getenv("INSTANTLY_CAMPAIGN_ID", "")).strip()
     if not cid:
@@ -97,6 +116,7 @@ def sync_sending_limits(
     daily_limit: int | None = None,
     disable_slow_ramp: bool = True,
     resume_paused: bool = True,
+    resume_all_non_active: bool = False,
 ) -> dict[str, Any]:
     """
     Raise per-inbox daily_limit (default 30), disable slow ramp, resume paused accounts.
@@ -138,40 +158,111 @@ def sync_sending_limits(
         else:
             report["errors"].append(f"{email}: {body}")
         st = acct.get("status")
-        if resume_paused and st in {2, 3, "2", "3", "paused"}:
-            r_status, _ = instantly_request("POST", f"/accounts/{quote(email, safe='')}/resume")
+        should_resume = False
+        if resume_paused:
+            if resume_all_non_active:
+                should_resume = not _account_is_active(st)
+            else:
+                should_resume = st in {2, 3, "2", "3", "paused", "Paused", "PAUSED"}
+        if should_resume:
+            r_status, r_body = instantly_request("POST", f"/accounts/{quote(email, safe='')}/resume")
             row["resume_status"] = r_status
+            row["resume_body"] = r_body if r_status >= 300 else "ok"
             if r_status < 300:
                 report["resumed"] += 1
         report["accounts"].append(row)
     return report
 
 
-def resume_instantly_sending(campaign_id: str | None = None) -> dict[str, Any]:
+def resume_instantly_sending(campaign_id: str | None = None, *, trigger: str = "manual") -> dict[str, Any]:
     """Resume paused inboxes and re-activate campaign so sending is not stuck paused."""
-    limits = sync_sending_limits(resume_paused=True)
-    activated = activate_campaign(campaign_id)
-    return {"limits": limits, "campaign_activate": activated}
+    cid = _normalize_campaign_id(campaign_id)
+    ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    camp_before = get_campaign(cid) if cid else {}
+    limits = sync_sending_limits(resume_paused=True, resume_all_non_active=True)
+    activated = activate_campaign(cid)
+    camp_after = get_campaign(cid) if cid else {}
+    accounts = list_accounts()
+    active_count = sum(1 for a in accounts if _account_is_active(a.get("status")))
+    summary = {
+        "trigger": trigger,
+        "timestamp": ts,
+        "campaign_id": cid,
+        "campaign_status_before": _campaign_status_label(camp_before),
+        "campaign_status_after": _campaign_status_label(camp_after),
+        "limits": limits,
+        "campaign_activate": activated,
+        "accounts_total": len(accounts),
+        "accounts_active": active_count,
+    }
+    print(
+        f"[ops] Instantly resume @ {ts} trigger={trigger} campaign_id={cid or 'missing'} "
+        f"campaign_status {summary['campaign_status_before']} -> {summary['campaign_status_after']} "
+        f"accounts_resumed={limits.get('resumed', 0)} accounts_active={active_count}/{len(accounts)} "
+        f"activate_ok={activated.get('ok')} activate_http={activated.get('activate_status') or activated.get('patch_status')}"
+    )
+    try:
+        from models import log_system_event
+
+        log_system_event(
+            source="instantly_ops",
+            action="resume_sending",
+            detail=(
+                f"trigger={trigger} resumed={limits.get('resumed')} "
+                f"campaign={summary['campaign_status_before']}->{summary['campaign_status_after']} "
+                f"activate_ok={activated.get('ok')}"
+            ),
+            level="info",
+        )
+    except Exception:
+        pass
+    return summary
 
 
 def activate_campaign(campaign_id: str | None = None) -> dict[str, Any]:
     cid = _normalize_campaign_id(campaign_id)
     if not cid:
         return {"ok": False, "error": "missing_campaign_id"}
+    camp_before = get_campaign(cid)
+    status_before = _campaign_status_label(camp_before)
     status, body = instantly_request("POST", f"/campaigns/{cid}/activate", json_body={})
     if status < 300:
-        return {"ok": True, "activate_status": status, "body": body}
-    for payload in ({"status": 1},):
+        camp_after = get_campaign(cid)
+        return {
+            "ok": True,
+            "activate_status": status,
+            "status_before": status_before,
+            "status_after": _campaign_status_label(camp_after),
+            "body": body,
+        }
+    attempts: list[dict[str, Any]] = [{"activate_status": status, "body": body}]
+    for payload in ({"status": 1}, {"status": "active"}, {"is_active": True}):
         status, body = instantly_request("PATCH", f"/campaigns/{cid}", json_body=payload)
+        attempts.append({"patch": payload, "status": status, "body": body})
         if status < 300:
-            return {"ok": True, "patch_status": status, "body": body}
-    return {"ok": False, "error": "campaign_activate_failed", "last": body}
+            camp_after = get_campaign(cid)
+            return {
+                "ok": True,
+                "patch_status": status,
+                "status_before": status_before,
+                "status_after": _campaign_status_label(camp_after),
+                "body": body,
+                "attempts": attempts,
+            }
+    camp_after = get_campaign(cid)
+    return {
+        "ok": False,
+        "error": "campaign_activate_failed",
+        "status_before": status_before,
+        "status_after": _campaign_status_label(camp_after),
+        "attempts": attempts,
+    }
 
 
 def campaign_status_report() -> dict[str, Any]:
     camp = get_campaign()
     accounts = list_accounts()
-    active = sum(1 for a in accounts if a.get("status") in {1, "1", "active", "Active"})
+    active = sum(1 for a in accounts if _account_is_active(a.get("status")))
     low_limit = [
         a.get("email")
         for a in accounts
@@ -206,7 +297,7 @@ def run_instantly_maintenance() -> dict[str, Any]:
     from models import log_system_event
 
     probe = _api_probe()
-    resume = resume_instantly_sending()
+    resume = resume_instantly_sending(trigger="maintenance")
     limits = resume.get("limits") or {}
     activated = resume.get("campaign_activate") or {}
     deliverability = sync_campaign_deliverability()

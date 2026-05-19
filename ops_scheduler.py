@@ -29,10 +29,7 @@ def register_ops_jobs(scheduler, tz) -> None:
         try:
             from instantly_ops import resume_instantly_sending
 
-            summary = resume_instantly_sending()
-            resumed = (summary.get("limits") or {}).get("resumed", 0)
-            activated = (summary.get("campaign_activate") or {}).get("ok")
-            print(f"[ops] Instantly resume: resumed={resumed} campaign_active={activated}")
+            resume_instantly_sending(trigger="scheduler")
         except Exception as exc:
             print(f"[ops] Instantly resume failed: {exc}")
 
@@ -124,5 +121,10 @@ def register_ops_jobs(scheduler, tz) -> None:
         coalesce=True,
     )
     print(
-        "[ops_scheduler] Registered Instantly resume/feed/maintenance, IMAP reply checker, social, cold-call."
+        f"[ops_scheduler] Registered Instantly resume every {resume_minutes}m, "
+        "feed/maintenance, IMAP reply checker, social, cold-call."
     )
+    try:
+        _instantly_resume()
+    except Exception:
+        pass
