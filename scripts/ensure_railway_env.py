@@ -62,6 +62,9 @@ DEFAULTS: dict[str, str] = {
     "REPORT_EMAIL_TO": "michael@autoyieldagency.com",
     "REPLY_TO_EMAIL": "michael@autoyieldagency.com",
     "VAPI_CALL_WEBHOOK_URL": "",
+    "VAPI_ENABLE_FALLBACK": "true",
+    # Vapi-managed number (+15206569314) — used when BYO Telnyx hits transport errors
+    "VAPI_FALLBACK_PHONE_NUMBER_ID": "3a4b6640-55f5-413b-b094-12ce83674f16",
     "WEBHOOK_BASE_URL": "https://autoyieldsystems.com",
 }
 

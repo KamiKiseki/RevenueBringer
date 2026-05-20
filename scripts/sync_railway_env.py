@@ -63,6 +63,8 @@ def main() -> int:
         "SMTP_PORT": "465",
         "SMTP_USER": "michael@autoyieldagency.com",
         "PUBLIC_BASE_URL": "https://autoyieldsystems.com",
+        "VAPI_ENABLE_FALLBACK": "true",
+        "VAPI_FALLBACK_PHONE_NUMBER_ID": "3a4b6640-55f5-413b-b094-12ce83674f16",
     }
     if local.get("SMTP_USERNAME", "").strip():
         overrides.setdefault("SMTP_USERNAME", local["SMTP_USERNAME"].strip())
