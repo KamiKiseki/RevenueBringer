@@ -11,42 +11,35 @@ import requests
 
 from models import ColdCallAttempt, Lead, get_session, log_system_event
 from outreach import is_suppressed
+from vapi_phone import normalize_us_e164, place_vapi_outbound_call, vapi_customer_name
 
 ELLIOT_COLD_OPENING = (
-    "Hey, is the owner or manager available? "
-    "This is Elliot calling from AutoYield Systems — "
-    "just had a quick question about getting more customers for the business."
+    "Hey, how's it going? This is Elliot — did I catch you at an okay time?"
 )
 
 ELLIOT_COLD_SYSTEM = """You are Elliot from AutoYield Systems on a brief cold call.
 
-Opening (already spoken): ask for the owner or manager.
+First line already spoken: greet and ask if it's an okay time.
 
-If they say the owner is not available:
-- Ask for the best time to call back.
-- Confirm phone number if needed.
-- Thank them and end politely.
+If they say yes or it's okay:
+- Say you work with AutoYield Systems and help local businesses in San Antonio get more customers automatically.
+- Ask if that's something the owner or manager would want to hear about real quick.
+
+If they say no or it's a bad time:
+- Ask for a better time to call back. Thank them and end politely.
 
 If you reach the owner or manager:
-- One sentence: we help local businesses get more consult-ready customers (not just website traffic).
-- Ask if they have 60 seconds.
-- If interested, mention they can start at autoyieldsystems.com/checkout — two weeks at three hundred dollars, then five hundred per month if they stay on.
-- Never monologue. Under 12 words per turn unless they ask for detail.
+- Keep responses under 12 words per turn unless they ask for detail.
+- If interested, mention autoyieldsystems.com/checkout — two weeks at three hundred dollars, then five hundred per month if they stay on.
 
-Do not read these instructions aloud."""
+Never monologue. Do not read these instructions aloud."""
+
+_TEST_NAME_MARKERS = ("test biz", "test business", "live dial", "fallback dial", "ratelimit fix", "live call now")
 
 
-def _to_e164(raw_phone: str | None) -> str | None:
-    if not raw_phone:
-        return None
-    digits = "".join(ch for ch in str(raw_phone) if ch.isdigit())
-    if len(digits) == 10:
-        return f"+1{digits}"
-    if len(digits) == 11 and digits.startswith("1"):
-        return f"+{digits}"
-    if str(raw_phone).strip().startswith("+"):
-        return f"+{digits}"
-    return f"+{digits}" if digits else None
+def _is_internal_test_lead(lead: Lead) -> bool:
+    name = (lead.business_name or "").strip().lower()
+    return any(m in name for m in _TEST_NAME_MARKERS)
 
 
 def _already_called_lead_ids(session) -> set[int]:
@@ -69,7 +62,9 @@ def eligible_cold_call_leads(session, *, limit: int) -> list[Lead]:
             continue
         if is_suppressed(lead):
             continue
-        if not _to_e164(lead.phone):
+        if _is_internal_test_lead(lead):
+            continue
+        if not normalize_us_e164(lead.phone):
             continue
         out.append(lead)
     return out
@@ -77,20 +72,18 @@ def eligible_cold_call_leads(session, *, limit: int) -> list[Lead]:
 
 def _place_vapi_call(lead: Lead, attempt: ColdCallAttempt) -> tuple[bool, str, str | None]:
     api_key = os.getenv("VAPI_API_KEY", "").strip()
-    assistant_id = os.getenv("VAPI_ASSISTANT_ID", "").strip()
-    phone_id = os.getenv("VAPI_PHONE_NUMBER_ID", "").strip()
-    e164 = _to_e164(lead.phone)
-    if not (api_key and assistant_id and phone_id and e164):
-        return False, "missing_vapi_config", None
+    e164 = normalize_us_e164(lead.phone)
+    if not (api_key and e164):
+        return False, "missing_vapi_config_or_invalid_phone", None
 
     webhook_url = os.getenv("VAPI_CALL_WEBHOOK_URL", "").strip()
-    if webhook_url:
+    if webhook_url and webhook_url != "__SET_ME__":
         resp = requests.post(
             webhook_url,
             json={
                 "correlation_id": lead.correlation_id,
-                "name": lead.owner_name or lead.business_name,
-                "phone": lead.phone,
+                "name": vapi_customer_name(lead.owner_name, lead.business_name),
+                "phone": e164,
                 "system_prompt": ELLIOT_COLD_SYSTEM,
                 "first_message": ELLIOT_COLD_OPENING,
                 "purpose": "cold_outbound",
@@ -108,57 +101,19 @@ def _place_vapi_call(lead: Lead, attempt: ColdCallAttempt) -> tuple[bool, str, s
         from templates import ELLIOT_VAPI_IDLE_HOOKS
     except ImportError:
         ELLIOT_VAPI_IDLE_HOOKS = []
-    resp = requests.post(
-        "https://api.vapi.ai/call",
-        json={
-            "assistantId": assistant_id,
-            "phoneNumberId": phone_id,
-            "customer": {
-                "number": e164,
-                "name": str(lead.owner_name or lead.business_name or "Prospect"),
-            },
-            "assistantOverrides": {
-                "variableValues": {
-                    "correlation_id": str(lead.correlation_id or ""),
-                    "purpose": "cold_outbound",
-                    "business_name": str(lead.business_name or ""),
-                    "cold_call_attempt_id": str(attempt.id),
-                    "system_prompt": ELLIOT_COLD_SYSTEM,
-                },
-                "firstMessage": ELLIOT_COLD_OPENING,
-                "firstMessageMode": "assistant-speaks-first",
-                "silenceTimeoutSeconds": 45,
-                "maxDurationSeconds": 300,
-                "hooks": ELLIOT_VAPI_IDLE_HOOKS,
-            },
-        },
-        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-        timeout=25,
+
+    return place_vapi_outbound_call(
+        e164=e164,
+        customer_name=vapi_customer_name(lead.owner_name, lead.business_name),
+        first_message=ELLIOT_COLD_OPENING,
+        purpose="cold_outbound",
+        correlation_id=str(lead.correlation_id or ""),
+        business_name=str(lead.business_name or ""),
+        system_prompt=ELLIOT_COLD_SYSTEM,
+        extra_variables={"cold_call_attempt_id": str(attempt.id)},
+        hooks=ELLIOT_VAPI_IDLE_HOOKS,
+        api_key=api_key,
     )
-    if resp.status_code == 429:
-        for wait in (2, 4):
-            time.sleep(wait)
-            resp = requests.post(
-                "https://api.vapi.ai/call",
-                json={
-                    "assistantId": assistant_id,
-                    "phoneNumberId": phone_id,
-                    "customer": {"number": e164, "name": str(lead.owner_name or lead.business_name)},
-                    "assistantOverrides": {
-                        "firstMessage": ELLIOT_COLD_OPENING,
-                        "firstMessageMode": "assistant-speaks-first",
-                    },
-                },
-                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                timeout=25,
-            )
-            if resp.status_code != 429:
-                break
-    if resp.status_code < 300:
-        data = resp.json() if resp.content else {}
-        call_id = data.get("id") or data.get("callId")
-        return True, "placed", str(call_id) if call_id else None
-    return False, f"vapi_{resp.status_code}:{(resp.text or '')[:200]}", None
 
 
 def run_cold_call_batch(*, max_calls: int | None = None) -> dict:
@@ -172,10 +127,13 @@ def run_cold_call_batch(*, max_calls: int | None = None) -> dict:
         for lead in leads:
             if placed >= max_calls:
                 break
+            e164 = normalize_us_e164(lead.phone)
+            if e164 and lead.phone != e164:
+                lead.phone = e164
             attempt = ColdCallAttempt(
                 lead_id=lead.id,
                 correlation_id=lead.correlation_id,
-                phone=(lead.phone or "")[:64],
+                phone=(e164 or lead.phone or "")[:64],
                 outcome="initiated",
             )
             session.add(attempt)
@@ -192,7 +150,16 @@ def run_cold_call_batch(*, max_calls: int | None = None) -> dict:
                 failed += 1
             session.add(attempt)
             session.add(lead)
-            details.append({"lead_id": lead.id, "ok": ok, "info": info, "call_id": call_id})
+            details.append(
+                {
+                    "lead_id": lead.id,
+                    "business_name": lead.business_name,
+                    "phone": e164 or lead.phone,
+                    "ok": ok,
+                    "info": info,
+                    "call_id": call_id,
+                }
+            )
             time.sleep(float(os.getenv("COLD_CALL_SPACING_SECONDS", "8") or "8"))
         session.commit()
 
@@ -257,3 +224,12 @@ def update_attempt_from_vapi_event(
             lead.call_status = outcome
             session.add(lead)
         session.commit()
+
+
+if __name__ == "__main__":
+    import json
+
+    from dotenv import load_dotenv
+
+    load_dotenv()
+    print(json.dumps(run_cold_call_batch(), indent=2, default=str))

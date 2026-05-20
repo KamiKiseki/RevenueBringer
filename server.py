@@ -99,19 +99,9 @@ def _stamp() -> str:
 
 
 def _to_e164(raw_phone: str | None) -> str | None:
-    if not raw_phone:
-        return None
-    digits = "".join(ch for ch in str(raw_phone) if ch.isdigit())
-    if not digits:
-        return None
-    # US default: 10-digit -> +1XXXXXXXXXX
-    if len(digits) == 10:
-        return f"+1{digits}"
-    if len(digits) == 11 and digits.startswith("1"):
-        return f"+{digits}"
-    if str(raw_phone).strip().startswith("+"):
-        return f"+{digits}"
-    return f"+{digits}"
+    from vapi_phone import normalize_us_e164
+
+    return normalize_us_e164(raw_phone)
 
 
 def _vapi_opening_line(lead: Lead, purpose: str) -> str:
@@ -132,9 +122,7 @@ def _vapi_opening_line(lead: Lead, purpose: str) -> str:
         )
     if purpose == "cold_outbound":
         return (
-            "Hey, is the owner or manager available? "
-            "This is Elliot calling from AutoYield Systems — "
-            "just had a quick question about getting more customers for the business."
+            "Hey, how's it going? This is Elliot — did I catch you at an okay time?"
         )
     return (
         f"Hi {contact}, this is Elliot from AutoYield Systems. "
@@ -154,6 +142,12 @@ def _vapi_concise_instruction(lead: Lead, purpose: str) -> str:
         return (
             "Ask whether they prefer the 14-day trial or monthly plan, then pause for their answer. "
             "Do not read internal instructions."
+        )
+    if purpose == "cold_outbound":
+        return (
+            "If they say yes to an okay time: mention AutoYield helps San Antonio businesses get more "
+            "customers automatically, then ask if the owner or manager wants a quick overview. "
+            "Under 12 words per turn."
         )
     return "Use short conversational turns and pause after each question."
 
@@ -277,23 +271,26 @@ def _upsert_agreement_for_lead(db: Session, lead: Lead, offer_kind: str) -> Agre
 
 
 def _trigger_vapi_call(lead: Lead, system_prompt: str, purpose: str = "general") -> bool:
+    from vapi_phone import place_vapi_outbound_call, vapi_customer_name
+
     _append_lead_log(lead, "CALL", f"Vapi escalation ({purpose})")
     if not VAPI_API_KEY:
         return False
     try:
-        # Preferred: custom router webhook if provided.
-        if VAPI_CALL_WEBHOOK_URL:
-            first_message = _vapi_opening_line(lead, purpose)
+        e164_phone = _to_e164(lead.phone)
+        if e164_phone and lead.phone != e164_phone:
+            lead.phone = e164_phone
+        first_message = _vapi_opening_line(lead, purpose)
+        customer_name = vapi_customer_name(lead.owner_name, lead.business_name)
+
+        if VAPI_CALL_WEBHOOK_URL and VAPI_CALL_WEBHOOK_URL != "__SET_ME__":
             resp = requests.post(
                 VAPI_CALL_WEBHOOK_URL,
                 json={
                     "correlation_id": lead.correlation_id,
-                    "name": lead.owner_name or lead.business_name,
-                    "phone": lead.phone,
-                    # Keep compatibility for existing webhook handlers.
-                    # Intentionally concise so it is safe even if spoken directly.
+                    "name": customer_name,
+                    "phone": e164_phone or lead.phone,
                     "system_prompt": system_prompt,
-                    # Preferred explicit spoken opener for downstream handlers.
                     "first_message": first_message,
                     "purpose": purpose,
                 },
@@ -302,78 +299,22 @@ def _trigger_vapi_call(lead: Lead, system_prompt: str, purpose: str = "general")
             )
             return resp.status_code < 300
 
-        # Fallback: call Vapi directly using assistant + phone number IDs.
-        e164_phone = _to_e164(lead.phone)
-        if not (VAPI_ASSISTANT_ID and VAPI_PHONE_NUMBER_ID and e164_phone):
-            return False
-        def _place_call(phone_number_id: str) -> requests.Response:
-            return requests.post(
-                "https://api.vapi.ai/call",
-                json={
-                    "assistantId": VAPI_ASSISTANT_ID,
-                    "phoneNumberId": phone_number_id,
-                    "customer": {
-                        "number": str(e164_phone),
-                        "name": str(lead.owner_name or lead.business_name or "Prospect"),
-                    },
-                    "assistantOverrides": {
-                        "variableValues": {
-                            "correlation_id": str(lead.correlation_id or ""),
-                            "purpose": str(purpose),
-                            "business_name": str(lead.business_name or ""),
-                        },
-                        # Keep first line short so Elliot does not monologue.
-                        "firstMessage": _vapi_opening_line(lead, purpose),
-                        # Avoid fast disconnects after one turn.
-                        "firstMessageMode": "assistant-speaks-first",
-                        "silenceTimeoutSeconds": 45,
-                        "maxDurationSeconds": 300,
-                        "hooks": ELLIOT_VAPI_IDLE_HOOKS,
-                        **(
-                            {"credentialIds": [VAPI_OPENAI_CREDENTIAL_ID]}
-                            if VAPI_OPENAI_CREDENTIAL_ID
-                            else {}
-                        ),
-                    },
-                },
-                headers={
-                    "Authorization": f"Bearer {VAPI_API_KEY}",
-                    "Content-Type": "application/json",
-                },
-                timeout=20,
-            )
-
-        chosen_phone_number_id = VAPI_PHONE_NUMBER_ID
-        resp = _place_call(chosen_phone_number_id)
-        if resp.status_code == 429:
-            # Telnyx transport can return transient 429s; retry with short backoff.
-            for wait_seconds in (2, 4):
-                _append_lead_log(
-                    lead,
-                    "CALL",
-                    f"Vapi transport rate-limited (429). Retrying in {wait_seconds}s...",
-                )
-                time.sleep(wait_seconds)
-                resp = _place_call(chosen_phone_number_id)
-                if resp.status_code != 429:
-                    break
-        if VAPI_ENABLE_FALLBACK and resp.status_code >= 300 and "status code 403" in (resp.text or "").lower():
-            fallback_phone_number_id = _discover_vapi_fallback_phone_number_id()
-            if fallback_phone_number_id and fallback_phone_number_id != chosen_phone_number_id:
-                _append_lead_log(
-                    lead,
-                    "CALL",
-                    f"Primary phoneNumberId={chosen_phone_number_id} rejected; retrying fallback phoneNumberId={fallback_phone_number_id}",
-                )
-                retry_resp = _place_call(fallback_phone_number_id)
-                if retry_resp.status_code < 300:
-                    resp = retry_resp
-                    chosen_phone_number_id = fallback_phone_number_id
-        if resp.status_code >= 300:
-            raise RuntimeError(
-                f"vapi direct call error {resp.status_code} for number={e164_phone}: {resp.text[:220]}"
-            )
-        _append_lead_log(lead, "CALL", f"Vapi call accepted via phoneNumberId={chosen_phone_number_id}")
+        ok, info, _call_id = place_vapi_outbound_call(
+            e164=e164_phone or "",
+            customer_name=customer_name,
+            first_message=first_message,
+            purpose=purpose,
+            correlation_id=str(lead.correlation_id or ""),
+            business_name=str(lead.business_name or ""),
+            system_prompt=system_prompt,
+            hooks=ELLIOT_VAPI_IDLE_HOOKS,
+            api_key=VAPI_API_KEY,
+            assistant_id=VAPI_ASSISTANT_ID,
+            phone_number_id=VAPI_PHONE_NUMBER_ID,
+        )
+        if not ok:
+            raise RuntimeError(info)
+        _append_lead_log(lead, "CALL", f"Vapi call accepted ({info})")
         return True
     except Exception as exc:
         _append_lead_log(lead, "CALL", f"Vapi trigger error ({purpose}): {exc}")
