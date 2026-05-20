@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hmac
 import os
 from datetime import datetime, timezone
 from io import BytesIO
@@ -64,6 +65,7 @@ STRIPE_PRICE_TRIAL_300 = os.getenv("STRIPE_PRICE_TRIAL_300") or os.getenv("PRICE
 STRIPE_PRICE_MONTH_500 = os.getenv("STRIPE_PRICE_MONTH_500") or os.getenv("PRICE_MONTH_500", "")
 FREE_HOOK_TARGET = int(os.getenv("FREE_HOOK_LEAD_TARGET", "2"))
 VALUE_FIRST_FUNNEL = os.getenv("VALUE_FIRST_FUNNEL", "true").strip().lower() in {"1", "true", "yes", "on"}
+ADMIN_ACTION_TOKEN = os.getenv("ADMIN_ACTION_TOKEN", "")
 VAPI_API_KEY = os.getenv("VAPI_API_KEY", "")
 VAPI_CALL_WEBHOOK_URL = os.getenv("VAPI_CALL_WEBHOOK_URL", "")
 VOICE_NOTIFICATION_MODE = os.getenv("VOICE_NOTIFICATION_MODE", "true").strip().lower() in {"1", "true", "yes", "on"}
@@ -71,6 +73,41 @@ PANDADOC_API_KEY = os.getenv("PANDADOC_API_KEY", "")
 PANDADOC_TEMPLATE_ID = os.getenv("PANDADOC_TEMPLATE_ID", "VrZWq6WpiDVFMkh328wsb9")
 PANDADOC_SENDER_EMAIL = os.getenv("PANDADOC_SENDER_EMAIL", "")
 PANDADOC_API_URL = "https://api.pandadoc.com/public/v1/documents"
+
+
+def _env_flag(name: str, default: bool = False) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _flask_debug_enabled() -> bool:
+    """Railway starts server.py directly, so debug must be explicit opt-in."""
+    if os.getenv("SERVER_DEBUG") is not None:
+        return _env_flag("SERVER_DEBUG")
+    return _env_flag("FLASK_DEBUG")
+
+
+def _extract_admin_action_token() -> str:
+    auth = (request.headers.get("Authorization") or "").strip()
+    if auth.lower().startswith("bearer "):
+        auth = auth[7:].strip()
+    body = request.get_json(silent=True) or {}
+    return (
+        (request.headers.get("X-Admin-Action-Token") or "").strip()
+        or auth
+        or str(body.get("admin_token") or "").strip()
+        or str(body.get("action_token") or "").strip()
+    )
+
+
+def _require_admin_action_token():
+    if not ADMIN_ACTION_TOKEN:
+        return jsonify({"ok": False, "error": "admin action token not configured"}), 503
+    if not hmac.compare_digest(_extract_admin_action_token(), ADMIN_ACTION_TOKEN):
+        return jsonify({"ok": False, "error": "forbidden"}), 403
+    return None
 
 
 def deliver_paid_lead_package(lead: Lead) -> None:
@@ -633,11 +670,13 @@ def stripe_webhook():
     payload = request.data
     signature = request.headers.get("Stripe-Signature", "")
 
+    if not STRIPE_WEBHOOK_SECRET:
+        exc = RuntimeError("STRIPE_WEBHOOK_SECRET is required to verify Stripe webhooks.")
+        _record_error("stripe", "webhook_secret_missing", exc)
+        return jsonify({"ok": False, "error": "stripe webhook secret not configured"}), 503
+
     try:
-        if STRIPE_WEBHOOK_SECRET:
-            event = stripe.Webhook.construct_event(payload, signature, STRIPE_WEBHOOK_SECRET)
-        else:
-            event = request.get_json(force=True)
+        event = stripe.Webhook.construct_event(payload, signature, STRIPE_WEBHOOK_SECRET)
     except Exception as exc:
         _record_error("stripe", "webhook_parse", exc)
         return jsonify({"ok": False, "error": str(exc)}), 400
@@ -652,7 +691,11 @@ def stripe_webhook():
             session_obj.get("customer_details", {}).get("email")
             or metadata.get("email")
         )
-        correlation_id = metadata.get("correlation_id") or session_obj.get("client_reference_id")
+        correlation_id = (metadata.get("correlation_id") or session_obj.get("client_reference_id") or "").strip()
+        if not correlation_id:
+            exc = RuntimeError("Stripe checkout.session.completed missing correlation_id/client_reference_id.")
+            _record_error("stripe", "webhook_missing_correlation_id", exc)
+            return jsonify({"ok": False, "error": "missing correlation_id"}), 400
         amount_total = int(session_obj.get("amount_total") or 0)
         stripe_tx_id = session_obj.get("payment_intent") or session_obj.get("id")
         print(
@@ -661,11 +704,7 @@ def stripe_webhook():
         )
 
         with get_session() as db:
-            agreement = None
-            if correlation_id:
-                agreement = db.query(Agreement).filter(Agreement.correlation_id == correlation_id).first()
-            if agreement is None and customer_email:
-                agreement = db.query(Agreement).filter(Agreement.client_email == customer_email).first()
+            agreement = db.query(Agreement).filter(Agreement.correlation_id == correlation_id).first()
 
             if agreement:
                 agreement.signing_status = AgreementStatus.PAID
@@ -673,11 +712,7 @@ def stripe_webhook():
                 _append_agreement_log(agreement, "PAY", f"Stripe payment confirmed; tx={stripe_tx_id}")
                 db.add(agreement)
 
-            lead = None
-            if correlation_id:
-                lead = db.query(Lead).filter(Lead.correlation_id == correlation_id).first()
-            if lead is None and customer_email:
-                lead = db.query(Lead).filter(Lead.email == customer_email).first()
+            lead = db.query(Lead).filter(Lead.correlation_id == correlation_id).first()
             if lead:
                 lead.status = LeadStatus.ACTIVE_CLIENT
                 _append_lead_log(
@@ -1063,6 +1098,9 @@ def sanitize_notes():
     """
     Remove legacy personal references from notes/audit logs.
     """
+    unauthorized = _require_admin_action_token()
+    if unauthorized is not None:
+        return unauthorized
     banned = ["dad", "father", "family", "personal brand", "stevie", "san antonio"]
     cleaned = 0
     with get_session() as db:
@@ -1195,4 +1233,4 @@ def handle_404(_e):
 if __name__ == "__main__":
     init_db()
     port = int(os.environ.get("PORT", 8080))
-    app.run(host="0.0.0.0", port=port, debug=True)
+    app.run(host="0.0.0.0", port=port, debug=_flask_debug_enabled())
