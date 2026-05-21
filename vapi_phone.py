@@ -151,7 +151,7 @@ def build_vapi_call_payload(
         "maxDurationSeconds": 300,
     }
     if enable_ivr:
-        overrides["model"] = {"tools": list(ELLIOT_DTMF_TOOLS)}
+        # DTMF lives on the assistant model (see push_elliot_prompt_to_vapi.py). Partial model override breaks /call.
         overrides.update(ELLIOT_START_SPEAKING_PLAN_IVR)
     if hooks:
         overrides["hooks"] = hooks
