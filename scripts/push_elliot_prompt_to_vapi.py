@@ -1,5 +1,5 @@
 """
-Push elliot_final_prompt.txt to the Vapi assistant as the system message.
+Push elliot_final_prompt.txt to the Vapi assistant (system prompt, DTMF tool, IVR endpointing).
 
 Requires .env: VAPI_API_KEY, VAPI_ASSISTANT_ID
 Usage: python scripts/push_elliot_prompt_to_vapi.py
@@ -17,9 +17,21 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from templates import ELLIOT_VAPI_IDLE_HOOKS
+from templates import (
+    ELLIOT_DTMF_TOOLS,
+    ELLIOT_IVR_NAVIGATION_INSTRUCTIONS,
+    ELLIOT_START_SPEAKING_PLAN_IVR,
+    ELLIOT_VAPI_IDLE_HOOKS,
+)
 
 PROMPT_FILE = ROOT / "elliot_final_prompt.txt"
+
+
+def _merge_dtmf_tools(existing: list) -> list:
+    tools = list(existing or [])
+    if not any(isinstance(t, dict) and t.get("type") == "dtmf" for t in tools):
+        tools.extend(ELLIOT_DTMF_TOOLS)
+    return tools
 
 
 def main() -> int:
@@ -36,6 +48,8 @@ def main() -> int:
     if not prompt:
         print("ERROR: Prompt file is empty", file=sys.stderr)
         return 1
+    if ELLIOT_IVR_NAVIGATION_INSTRUCTIONS not in prompt:
+        prompt = f"{prompt}\n\n{ELLIOT_IVR_NAVIGATION_INSTRUCTIONS}"
 
     headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
     base = f"https://api.vapi.ai/assistant/{aid}"
@@ -57,20 +71,25 @@ def main() -> int:
     if not replaced:
         msgs.insert(0, {"role": "system", "content": prompt})
     model["messages"] = msgs
+    model["tools"] = _merge_dtmf_tools(model.get("tools"))
 
-    patch = requests.patch(
-        base,
-        headers=headers,
-        json={"model": model, "hooks": ELLIOT_VAPI_IDLE_HOOKS},
-        timeout=60,
-    )
+    patch_body = {
+        "model": model,
+        "hooks": ELLIOT_VAPI_IDLE_HOOKS,
+        **ELLIOT_START_SPEAKING_PLAN_IVR,
+    }
+
+    patch = requests.patch(base, headers=headers, json=patch_body, timeout=60)
     if patch.status_code >= 300:
         print(f"PATCH failed: {patch.status_code} {patch.text[:600]}", file=sys.stderr)
         return 1
 
     print(
-        f"OK: Updated Vapi assistant {aid} system prompt from {PROMPT_FILE.name} "
-        f"and idle hooks ({len(ELLIOT_VAPI_IDLE_HOOKS)} hook(s))"
+        f"OK: Updated Vapi assistant {aid}\n"
+        f"  - system prompt from {PROMPT_FILE.name}\n"
+        f"  - DTMF tool enabled (model.tools)\n"
+        f"  - IVR smartEndpointing startSpeakingPlan\n"
+        f"  - idle hooks ({len(ELLIOT_VAPI_IDLE_HOOKS)})"
     )
     return 0
 

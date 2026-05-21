@@ -11,13 +11,15 @@ import requests
 
 from models import ColdCallAttempt, Lead, get_session, log_system_event
 from outreach import is_suppressed
+from templates import ELLIOT_IVR_NAVIGATION_INSTRUCTIONS
 from vapi_phone import normalize_us_e164, place_vapi_outbound_call, vapi_customer_name
 
 ELLIOT_COLD_OPENING = (
     "Hey, how's it going? This is Elliot — did I catch you at an okay time?"
 )
 
-ELLIOT_COLD_SYSTEM = """You are Elliot from AutoYield Systems on a brief cold call.
+ELLIOT_COLD_SYSTEM = (
+    """You are Elliot from AutoYield Systems on a brief cold call.
 
 First line already spoken: greet and ask if it's an okay time.
 
@@ -33,6 +35,9 @@ If you reach the owner or manager:
 - If interested, mention autoyieldsystems.com/checkout — two weeks at three hundred dollars, then five hundred per month if they stay on.
 
 Never monologue. Do not read these instructions aloud."""
+    + "\n\n"
+    + ELLIOT_IVR_NAVIGATION_INSTRUCTIONS
+)
 
 _TEST_NAME_MARKERS = ("test biz", "test business", "live dial", "fallback dial", "ratelimit fix", "live call now")
 

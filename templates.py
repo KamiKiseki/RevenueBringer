@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 
 OPS_SIGNATURE = "Operations Team"
@@ -33,6 +34,30 @@ def _load_elliot_vapi_prompt() -> str:
 DEFAULT_VAPI_SYSTEM_PROMPT = _load_elliot_vapi_prompt()
 
 # Vapi customer.speech.timeout hooks — short nudges when the callee goes quiet.
+# Default tool: navigate IVR / auto-attendant menus (press 1, press 2, etc.).
+ELLIOT_DTMF_TOOLS: list[dict] = [{"type": "dtmf"}]
+
+ELLIOT_IVR_NAVIGATION_INSTRUCTIONS = """
+[IVR / phone tree / auto-attendant]
+When you hear an automated menu ("press 1 for...", "press 2 for...", "dial extension"):
+- WAIT until the full menu finishes before sending any key.
+- While waiting, respond with a single space character " " so you do not talk over the menu.
+- Use the dtmf tool to press digits. Default: press 1 to reach the main line, reception, operator, or sales unless another option clearly says owner, manager, or direct line.
+- For multi-digit entry use brief pauses between keys: w = 0.5s pause (example: 1w2w3 for extension 123).
+- If DTMF fails twice, say the menu option out loud (e.g. "Sales" or "Operator") as a fallback.
+When a live receptionist answers, ask naturally for the owner or manager — do not lead with the full pitch until you have a decision maker.
+""".strip()
+
+# Slower endpointing for the first ~30s (IVR), faster once a human is on the line.
+ELLIOT_START_SPEAKING_PLAN_IVR: dict[str, Any] = {
+    "startSpeakingPlan": {
+        "smartEndpointingPlan": {
+            "provider": "livekit",
+            "waitFunction": "t < 30 ? (x * 500 + 300) : (20 + 500 * sqrt(x) + 2500 * x^3)",
+        }
+    }
+}
+
 ELLIOT_VAPI_IDLE_HOOKS: list[dict] = [
     {
         "on": "customer.speech.timeout",

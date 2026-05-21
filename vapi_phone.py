@@ -124,15 +124,25 @@ def build_vapi_call_payload(
     extra_variables: dict[str, str] | None = None,
     hooks: list | None = None,
     credential_id: str = "",
+    enable_ivr: bool = True,
 ) -> dict[str, Any]:
+    from templates import (
+        ELLIOT_DTMF_TOOLS,
+        ELLIOT_IVR_NAVIGATION_INSTRUCTIONS,
+        ELLIOT_START_SPEAKING_PLAN_IVR,
+    )
+
+    prompt_text = (system_prompt or "").strip()
+    if enable_ivr and ELLIOT_IVR_NAVIGATION_INSTRUCTIONS not in prompt_text:
+        prompt_text = f"{prompt_text}\n\n{ELLIOT_IVR_NAVIGATION_INSTRUCTIONS}".strip()
     variables = {
         "correlation_id": correlation_id,
         "purpose": purpose,
         "business_name": business_name,
         **(extra_variables or {}),
     }
-    if system_prompt:
-        variables["system_prompt"] = system_prompt
+    if prompt_text:
+        variables["system_prompt"] = prompt_text
     overrides: dict[str, Any] = {
         "variableValues": variables,
         "firstMessage": first_message,
@@ -140,6 +150,9 @@ def build_vapi_call_payload(
         "silenceTimeoutSeconds": 45,
         "maxDurationSeconds": 300,
     }
+    if enable_ivr:
+        overrides["model"] = {"tools": list(ELLIOT_DTMF_TOOLS)}
+        overrides.update(ELLIOT_START_SPEAKING_PLAN_IVR)
     if hooks:
         overrides["hooks"] = hooks
     if credential_id:

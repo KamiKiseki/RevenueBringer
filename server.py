@@ -144,10 +144,13 @@ def _vapi_concise_instruction(lead: Lead, purpose: str) -> str:
             "Do not read internal instructions."
         )
     if purpose == "cold_outbound":
+        from templates import ELLIOT_IVR_NAVIGATION_INSTRUCTIONS
+
         return (
             "If they say yes to an okay time: mention AutoYield helps San Antonio businesses get more "
             "customers automatically, then ask if the owner or manager wants a quick overview. "
-            "Under 12 words per turn."
+            "Under 12 words per turn. "
+            + ELLIOT_IVR_NAVIGATION_INSTRUCTIONS
         )
     return "Use short conversational turns and pause after each question."
 
