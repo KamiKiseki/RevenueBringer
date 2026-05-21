@@ -33,6 +33,52 @@ def normalize_us_e164(raw_phone: str | None) -> str | None:
     return f"+1{national}"
 
 
+def format_phone_for_speech(e164: str) -> str:
+    """(210) 352-9032 style for spoken voicemail callback."""
+    digits = "".join(ch for ch in e164 if ch.isdigit())
+    if len(digits) == 11 and digits.startswith("1"):
+        digits = digits[1:]
+    if len(digits) != 10:
+        return e164
+    return f"({digits[:3]}) {digits[3:6]}-{digits[6:]}"
+
+
+def resolve_callback_phone_e164(api_key: str | None = None) -> str:
+    """Telnyx BYO callback line (VAPI_PHONE_NUMBER_ID), else env override."""
+    env = os.getenv("VAPI_CALLBACK_PHONE", "").strip()
+    if env:
+        normalized = normalize_us_e164(env)
+        return normalized or env
+    key = (api_key or os.getenv("VAPI_API_KEY", "")).strip()
+    telnyx_id = os.getenv("VAPI_PHONE_NUMBER_ID", "").strip()
+    for row in list_vapi_phone_numbers(key):
+        if str(row.get("id") or "") == telnyx_id:
+            num = str(row.get("number") or row.get("phoneNumber") or "").strip()
+            if num:
+                return normalize_us_e164(num) or num
+        if str(row.get("provider") or "").lower() == "telnyx":
+            num = str(row.get("number") or row.get("phoneNumber") or "").strip()
+            if num:
+                return normalize_us_e164(num) or num
+    return "+12103529032"
+
+
+def elliot_voicemail_message(api_key: str | None = None) -> str:
+    spoken = format_phone_for_speech(resolve_callback_phone_e164(api_key))
+    return (
+        "Hey, this is Elliot calling from AutoYield Systems. "
+        "I had a quick question about getting more customers for your business. "
+        f"Give us a call back at {spoken} or check us out at autoyieldsystems.com. Talk soon."
+    )
+
+
+def elliot_voicemail_instructions(api_key: str | None = None) -> str:
+    from templates import ELLIOT_VOICEMAIL_INSTRUCTIONS
+
+    phone = format_phone_for_speech(resolve_callback_phone_e164(api_key))
+    return ELLIOT_VOICEMAIL_INSTRUCTIONS.format(callback_phone=phone)
+
+
 def vapi_customer_name(owner_name: str | None, business_name: str | None, *, max_len: int = 40) -> str:
     """Vapi limits customer.name to 40 characters."""
     raw = (owner_name or business_name or "Prospect").strip()
@@ -125,16 +171,23 @@ def build_vapi_call_payload(
     hooks: list | None = None,
     credential_id: str = "",
     enable_ivr: bool = True,
+    enable_voicemail: bool = True,
+    api_key: str | None = None,
 ) -> dict[str, Any]:
     from templates import (
         ELLIOT_DTMF_TOOLS,
         ELLIOT_IVR_NAVIGATION_INSTRUCTIONS,
         ELLIOT_START_SPEAKING_PLAN_IVR,
+        ELLIOT_VOICEMAIL_DETECTION,
     )
 
     prompt_text = (system_prompt or "").strip()
     if enable_ivr and ELLIOT_IVR_NAVIGATION_INSTRUCTIONS not in prompt_text:
         prompt_text = f"{prompt_text}\n\n{ELLIOT_IVR_NAVIGATION_INSTRUCTIONS}".strip()
+    if enable_voicemail:
+        vm_instr = elliot_voicemail_instructions(api_key)
+        if vm_instr not in prompt_text:
+            prompt_text = f"{prompt_text}\n\n{vm_instr}".strip()
     variables = {
         "correlation_id": correlation_id,
         "purpose": purpose,
@@ -153,6 +206,9 @@ def build_vapi_call_payload(
     if enable_ivr:
         # DTMF lives on the assistant model (see push_elliot_prompt_to_vapi.py). Partial model override breaks /call.
         overrides.update(ELLIOT_START_SPEAKING_PLAN_IVR)
+    if enable_voicemail:
+        overrides["voicemailMessage"] = elliot_voicemail_message(api_key)
+        overrides["voicemailDetection"] = dict(ELLIOT_VOICEMAIL_DETECTION)
     if hooks:
         overrides["hooks"] = hooks
     if credential_id:
@@ -208,6 +264,7 @@ def place_vapi_outbound_call(
             extra_variables=extra_variables,
             hooks=hooks,
             credential_id=credential_id,
+            api_key=api_key,
         )
         return requests.post(
             "https://api.vapi.ai/call",

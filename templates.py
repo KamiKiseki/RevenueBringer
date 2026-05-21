@@ -49,6 +49,24 @@ When a live receptionist answers, ask naturally for the owner or manager — do 
 """.strip()
 
 # Slower endpointing for the first ~30s (IVR), faster once a human is on the line.
+# Vapi built-in voicemail detection (provider: vapi).
+ELLIOT_VOICEMAIL_DETECTION: dict[str, Any] = {
+    "provider": "vapi",
+    "backoffPlan": {
+        "startAtSeconds": 2,
+        "frequencySeconds": 2.5,
+        "maxRetries": 6,
+    },
+    "beepMaxAwaitSeconds": 28,
+}
+
+ELLIOT_VOICEMAIL_INSTRUCTIONS = """
+[Voicemail]
+If you detect a voicemail greeting (not a live person), leave ONLY this message, then end the call:
+"Hey, this is Elliot calling from AutoYield Systems. I had a quick question about getting more customers for your business. Give us a call back at {callback_phone} or check us out at autoyieldsystems.com. Talk soon."
+Do not continue pitching on voicemail. Hang up after the message.
+""".strip()
+
 ELLIOT_START_SPEAKING_PLAN_IVR: dict[str, Any] = {
     "startSpeakingPlan": {
         "smartEndpointingPlan": {

@@ -1,5 +1,5 @@
 """
-Push elliot_final_prompt.txt to the Vapi assistant (system prompt, DTMF tool, IVR endpointing).
+Push elliot_final_prompt.txt to the Vapi assistant (system prompt, DTMF, IVR, voicemail).
 
 Requires .env: VAPI_API_KEY, VAPI_ASSISTANT_ID
 Usage: python scripts/push_elliot_prompt_to_vapi.py
@@ -22,7 +22,9 @@ from templates import (
     ELLIOT_IVR_NAVIGATION_INSTRUCTIONS,
     ELLIOT_START_SPEAKING_PLAN_IVR,
     ELLIOT_VAPI_IDLE_HOOKS,
+    ELLIOT_VOICEMAIL_DETECTION,
 )
+from vapi_phone import elliot_voicemail_instructions, elliot_voicemail_message
 
 PROMPT_FILE = ROOT / "elliot_final_prompt.txt"
 
@@ -50,6 +52,9 @@ def main() -> int:
         return 1
     if ELLIOT_IVR_NAVIGATION_INSTRUCTIONS not in prompt:
         prompt = f"{prompt}\n\n{ELLIOT_IVR_NAVIGATION_INSTRUCTIONS}"
+    vm_block = elliot_voicemail_instructions(key)
+    if vm_block not in prompt:
+        prompt = f"{prompt}\n\n{vm_block}"
 
     headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
     base = f"https://api.vapi.ai/assistant/{aid}"
@@ -76,6 +81,8 @@ def main() -> int:
     patch_body = {
         "model": model,
         "hooks": ELLIOT_VAPI_IDLE_HOOKS,
+        "voicemailMessage": elliot_voicemail_message(key),
+        "voicemailDetection": dict(ELLIOT_VOICEMAIL_DETECTION),
         **ELLIOT_START_SPEAKING_PLAN_IVR,
     }
 
@@ -87,8 +94,10 @@ def main() -> int:
     print(
         f"OK: Updated Vapi assistant {aid}\n"
         f"  - system prompt from {PROMPT_FILE.name}\n"
-        f"  - DTMF tool enabled (model.tools)\n"
-        f"  - IVR smartEndpointing startSpeakingPlan\n"
+        f"  - DTMF tool (model.tools)\n"
+        f"  - voicemailDetection provider=vapi\n"
+        f"  - voicemailMessage: {elliot_voicemail_message(key)[:80]}...\n"
+        f"  - IVR smartEndpointing\n"
         f"  - idle hooks ({len(ELLIOT_VAPI_IDLE_HOOKS)})"
     )
     return 0
