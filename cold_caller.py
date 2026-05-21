@@ -116,8 +116,8 @@ def _place_vapi_call(lead: Lead, attempt: ColdCallAttempt) -> tuple[bool, str, s
     )
 
 
-def run_cold_call_batch(*, max_calls: int | None = None) -> dict:
-    max_calls = max_calls or int(os.getenv("COLD_CALL_DAILY_LIMIT", "20") or "20")
+def run_cold_call_batch(*, max_calls: int | None = None, limit: int | None = None) -> dict:
+    max_calls = limit or max_calls or int(os.getenv("COLD_CALL_DAILY_LIMIT", "20") or "20")
     placed = 0
     failed = 0
     details: list[dict] = []
@@ -227,9 +227,13 @@ def update_attempt_from_vapi_event(
 
 
 if __name__ == "__main__":
+    import argparse
     import json
 
     from dotenv import load_dotenv
 
     load_dotenv()
-    print(json.dumps(run_cold_call_batch(), indent=2, default=str))
+    parser = argparse.ArgumentParser(description="Run Elliot cold call batch")
+    parser.add_argument("--limit", type=int, default=None, help="Max calls this run (e.g. 1 for test)")
+    args = parser.parse_args()
+    print(json.dumps(run_cold_call_batch(limit=args.limit), indent=2, default=str))

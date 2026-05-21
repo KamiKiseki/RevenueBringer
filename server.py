@@ -310,7 +310,6 @@ def _trigger_vapi_call(lead: Lead, system_prompt: str, purpose: str = "general")
             hooks=ELLIOT_VAPI_IDLE_HOOKS,
             api_key=VAPI_API_KEY,
             assistant_id=VAPI_ASSISTANT_ID,
-            phone_number_id=VAPI_PHONE_NUMBER_ID,
         )
         if not ok:
             raise RuntimeError(info)

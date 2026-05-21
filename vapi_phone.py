@@ -46,13 +46,9 @@ def _response_implies_transport_failure(resp: requests.Response) -> bool:
     return any(m in text for m in VAPI_TRANSPORT_MARKERS) or resp.status_code in {403, 502, 503}
 
 
-def discover_fallback_phone_number_id(api_key: str, *, exclude_id: str = "") -> str:
-    """Active Vapi-managed number when BYO Telnyx transport fails."""
-    preset = os.getenv("VAPI_FALLBACK_PHONE_NUMBER_ID", "").strip()
-    if preset and preset != exclude_id:
-        return preset
+def list_vapi_phone_numbers(api_key: str) -> list[dict[str, Any]]:
     if not api_key:
-        return ""
+        return []
     try:
         resp = requests.get(
             "https://api.vapi.ai/phone-number",
@@ -60,21 +56,58 @@ def discover_fallback_phone_number_id(api_key: str, *, exclude_id: str = "") -> 
             timeout=15,
         )
         if resp.status_code >= 300:
-            return ""
+            return []
         rows = resp.json() or []
-        for row in rows:
-            pid = str(row.get("id") or "")
-            if not pid or pid == exclude_id:
-                continue
-            status = str(row.get("status") or "").lower()
-            if status not in {"active", "connected", "ok", "1"}:
-                continue
-            provider = str(row.get("provider") or "").lower()
-            if provider in {"vapi", "telnyx"}:
-                return pid
+        return [r for r in rows if isinstance(r, dict)]
     except Exception:
-        return ""
+        return []
+
+
+def discover_vapi_managed_phone_number_id(api_key: str, *, exclude_id: str = "") -> str:
+    """Vapi-hosted number (not BYO Telnyx) — avoids Call.start.error get transport."""
+    preset = (
+        os.getenv("VAPI_OUTBOUND_PHONE_NUMBER_ID", "").strip()
+        or os.getenv("VAPI_FALLBACK_PHONE_NUMBER_ID", "").strip()
+    )
+    if preset and preset != exclude_id:
+        return preset
+    for row in list_vapi_phone_numbers(api_key):
+        pid = str(row.get("id") or "")
+        if not pid or pid == exclude_id:
+            continue
+        status = str(row.get("status") or "").lower()
+        if status not in {"active", "connected", "ok", "1"}:
+            continue
+        if str(row.get("provider") or "").lower() == "vapi":
+            return pid
     return ""
+
+
+def discover_fallback_phone_number_id(api_key: str, *, exclude_id: str = "") -> str:
+    """HTTP retry target — always prefer Vapi-managed over Telnyx BYO."""
+    return discover_vapi_managed_phone_number_id(api_key, exclude_id=exclude_id)
+
+
+def resolve_outbound_phone_number_id(api_key: str | None = None) -> str:
+    """
+    Caller ID for outbound /call.
+    Default: Vapi-managed (Telnyx BYO often returns HTTP 200 then fails at start with get transport).
+    """
+    api_key = (api_key or os.getenv("VAPI_API_KEY", "")).strip()
+    explicit = os.getenv("VAPI_OUTBOUND_PHONE_NUMBER_ID", "").strip()
+    if explicit:
+        return explicit
+    prefer_vapi = os.getenv("VAPI_PREFER_VAPI_TRANSPORT", "true").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+    if prefer_vapi:
+        managed = discover_vapi_managed_phone_number_id(api_key)
+        if managed:
+            return managed
+    return os.getenv("VAPI_PHONE_NUMBER_ID", "").strip()
 
 
 def build_vapi_call_payload(
@@ -140,7 +173,8 @@ def place_vapi_outbound_call(
     """
     api_key = (api_key or os.getenv("VAPI_API_KEY", "")).strip()
     assistant_id = (assistant_id or os.getenv("VAPI_ASSISTANT_ID", "")).strip()
-    phone_number_id = (phone_number_id or os.getenv("VAPI_PHONE_NUMBER_ID", "")).strip()
+    phone_number_id = (phone_number_id or resolve_outbound_phone_number_id(api_key)).strip()
+    telnyx_primary = os.getenv("VAPI_PHONE_NUMBER_ID", "").strip()
     credential_id = os.getenv("VAPI_OPENAI_CREDENTIAL_ID", "").strip()
     enable_fallback = os.getenv("VAPI_ENABLE_FALLBACK", "true").strip().lower() in {"1", "true", "yes", "on"}
 
@@ -169,7 +203,13 @@ def place_vapi_outbound_call(
             timeout=timeout,
         )
 
+    # If still pointed at Telnyx BYO, force Vapi-managed outbound (fixes get transport at call start).
     chosen = phone_number_id
+    if telnyx_primary and chosen == telnyx_primary:
+        managed = discover_vapi_managed_phone_number_id(api_key, exclude_id=chosen)
+        if managed:
+            chosen = managed
+
     resp = _post(chosen)
     if resp.status_code == 429:
         for wait in (2, 4):
@@ -180,7 +220,7 @@ def place_vapi_outbound_call(
 
     if enable_fallback and resp.status_code >= 300 and _response_implies_transport_failure(resp):
         fallback = discover_fallback_phone_number_id(api_key, exclude_id=chosen)
-        if fallback:
+        if fallback and fallback != chosen:
             retry = _post(fallback)
             if retry.status_code < 300:
                 resp = retry
@@ -195,6 +235,7 @@ def place_vapi_outbound_call(
     if resp.status_code < 300:
         data = resp.json() if resp.content else {}
         call_id = data.get("id") or data.get("callId")
-        return True, f"placed:{chosen}", str(call_id) if call_id else None
+        provider_hint = "vapi-managed" if chosen != telnyx_primary else "telnyx-byo"
+        return True, f"placed:{chosen}:{provider_hint}", str(call_id) if call_id else None
 
     return False, f"vapi_{resp.status_code}:{(resp.text or '')[:240]}", None
