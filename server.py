@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import hmac
 from datetime import datetime, timezone
 from io import BytesIO
 from uuid import uuid4
@@ -71,6 +72,23 @@ PANDADOC_API_KEY = os.getenv("PANDADOC_API_KEY", "")
 PANDADOC_TEMPLATE_ID = os.getenv("PANDADOC_TEMPLATE_ID", "VrZWq6WpiDVFMkh328wsb9")
 PANDADOC_SENDER_EMAIL = os.getenv("PANDADOC_SENDER_EMAIL", "")
 PANDADOC_API_URL = "https://api.pandadoc.com/public/v1/documents"
+ADMIN_ACTION_TOKEN = os.getenv("ADMIN_ACTION_TOKEN", "")
+
+
+def _env_flag(name: str) -> bool:
+    return os.getenv(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _flask_debug_enabled() -> bool:
+    return _env_flag("SERVER_DEBUG") or _env_flag("FLASK_DEBUG")
+
+
+def _admin_action_authorized() -> bool:
+    expected = (ADMIN_ACTION_TOKEN or "").strip()
+    if not expected:
+        return False
+    supplied = (request.headers.get("X-Admin-Action-Token") or "").strip()
+    return hmac.compare_digest(supplied, expected)
 
 
 def deliver_paid_lead_package(lead: Lead) -> None:
@@ -634,10 +652,9 @@ def stripe_webhook():
     signature = request.headers.get("Stripe-Signature", "")
 
     try:
-        if STRIPE_WEBHOOK_SECRET:
-            event = stripe.Webhook.construct_event(payload, signature, STRIPE_WEBHOOK_SECRET)
-        else:
-            event = request.get_json(force=True)
+        if not STRIPE_WEBHOOK_SECRET:
+            raise RuntimeError("STRIPE_WEBHOOK_SECRET is required to process Stripe webhooks.")
+        event = stripe.Webhook.construct_event(payload, signature, STRIPE_WEBHOOK_SECRET)
     except Exception as exc:
         _record_error("stripe", "webhook_parse", exc)
         return jsonify({"ok": False, "error": str(exc)}), 400
@@ -655,6 +672,10 @@ def stripe_webhook():
         correlation_id = metadata.get("correlation_id") or session_obj.get("client_reference_id")
         amount_total = int(session_obj.get("amount_total") or 0)
         stripe_tx_id = session_obj.get("payment_intent") or session_obj.get("id")
+        if not (correlation_id or "").strip():
+            exc = RuntimeError("Stripe checkout.session.completed missing correlation_id/client_reference_id.")
+            _record_error("stripe", "webhook_missing_correlation_id", exc)
+            return jsonify({"ok": False, "error": str(exc)}), 400
         print(
             f"[STRIPE] Payment received. email={customer_email} amount={amount_total} "
             f"correlation_id={correlation_id}"
@@ -662,10 +683,7 @@ def stripe_webhook():
 
         with get_session() as db:
             agreement = None
-            if correlation_id:
-                agreement = db.query(Agreement).filter(Agreement.correlation_id == correlation_id).first()
-            if agreement is None and customer_email:
-                agreement = db.query(Agreement).filter(Agreement.client_email == customer_email).first()
+            agreement = db.query(Agreement).filter(Agreement.correlation_id == correlation_id).first()
 
             if agreement:
                 agreement.signing_status = AgreementStatus.PAID
@@ -674,10 +692,7 @@ def stripe_webhook():
                 db.add(agreement)
 
             lead = None
-            if correlation_id:
-                lead = db.query(Lead).filter(Lead.correlation_id == correlation_id).first()
-            if lead is None and customer_email:
-                lead = db.query(Lead).filter(Lead.email == customer_email).first()
+            lead = db.query(Lead).filter(Lead.correlation_id == correlation_id).first()
             if lead:
                 lead.status = LeadStatus.ACTIVE_CLIENT
                 _append_lead_log(
@@ -1063,6 +1078,9 @@ def sanitize_notes():
     """
     Remove legacy personal references from notes/audit logs.
     """
+    if not _admin_action_authorized():
+        return jsonify({"ok": False, "error": "unauthorized"}), 403
+
     banned = ["dad", "father", "family", "personal brand", "stevie", "san antonio"]
     cleaned = 0
     with get_session() as db:
@@ -1195,4 +1213,4 @@ def handle_404(_e):
 if __name__ == "__main__":
     init_db()
     port = int(os.environ.get("PORT", 8080))
-    app.run(host="0.0.0.0", port=port, debug=True)
+    app.run(host="0.0.0.0", port=port, debug=_flask_debug_enabled())
