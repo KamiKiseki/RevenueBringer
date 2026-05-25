@@ -219,6 +219,24 @@ def resume_instantly_sending(campaign_id: str | None = None, *, trigger: str = "
     return summary
 
 
+def pause_campaign(campaign_id: str | None = None) -> dict[str, Any]:
+    """POST /campaigns/{id}/pause — stop campaign sending (for tests / manual ops)."""
+    cid = _normalize_campaign_id(campaign_id)
+    if not cid:
+        return {"ok": False, "error": "missing_campaign_id"}
+    camp_before = get_campaign(cid)
+    status_before = _campaign_status_label(camp_before)
+    status, body = instantly_request("POST", f"/campaigns/{cid}/pause", json_body={})
+    camp_after = get_campaign(cid)
+    return {
+        "ok": status < 300,
+        "pause_status": status,
+        "status_before": status_before,
+        "status_after": _campaign_status_label(camp_after),
+        "body": body,
+    }
+
+
 def activate_campaign(campaign_id: str | None = None) -> dict[str, Any]:
     cid = _normalize_campaign_id(campaign_id)
     if not cid:
@@ -257,6 +275,45 @@ def activate_campaign(campaign_id: str | None = None) -> dict[str, Any]:
         "status_after": _campaign_status_label(camp_after),
         "attempts": attempts,
     }
+
+
+def instantly_status_snapshot(campaign_id: str | None = None) -> dict[str, Any]:
+    """Human-readable campaign + inbox snapshot for logging and tests."""
+    cid = _normalize_campaign_id(campaign_id)
+    camp = get_campaign(cid) if cid else {}
+    accounts = list_accounts()
+    return {
+        "campaign_id": cid,
+        "campaign_status": _campaign_status_label(camp),
+        "campaign_name": camp.get("name"),
+        "campaign_raw_status": camp.get("status"),
+        "accounts_total": len(accounts),
+        "accounts_active": sum(1 for a in accounts if _account_is_active(a.get("status"))),
+        "accounts": [
+            {
+                "email": a.get("email"),
+                "status": a.get("status"),
+                "daily_limit": a.get("daily_limit"),
+            }
+            for a in accounts
+        ],
+    }
+
+
+def campaign_is_sending(campaign_id: str | None = None) -> bool:
+    """Best-effort: campaign status looks active/running."""
+    cid = _normalize_campaign_id(campaign_id)
+    camp = get_campaign(cid) if cid else {}
+    label = _campaign_status_label(camp).strip().lower()
+    if label in {"1", "active", "running", "started", "live"}:
+        return True
+    if label in {"0", "2", "paused", "stopped", "inactive", "draft"}:
+        return False
+    if camp.get("is_active") is True:
+        return True
+    if camp.get("is_active") is False:
+        return False
+    return label != "unknown"
 
 
 def campaign_status_report() -> dict[str, Any]:

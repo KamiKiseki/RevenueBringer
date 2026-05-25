@@ -21,10 +21,9 @@ from templates import (
     ELLIOT_DTMF_TOOLS,
     ELLIOT_IVR_NAVIGATION_INSTRUCTIONS,
     ELLIOT_START_SPEAKING_PLAN_IVR,
-    ELLIOT_VAPI_IDLE_HOOKS,
     ELLIOT_VOICEMAIL_DETECTION,
 )
-from vapi_phone import elliot_voicemail_instructions, elliot_voicemail_message
+from vapi_phone import elliot_voicemail_autodetect_instructions, elliot_voicemail_message
 
 PROMPT_FILE = ROOT / "elliot_final_prompt.txt"
 
@@ -52,7 +51,7 @@ def main() -> int:
         return 1
     if ELLIOT_IVR_NAVIGATION_INSTRUCTIONS not in prompt:
         prompt = f"{prompt}\n\n{ELLIOT_IVR_NAVIGATION_INSTRUCTIONS}"
-    vm_block = elliot_voicemail_instructions(key)
+    vm_block = elliot_voicemail_autodetect_instructions()
     if vm_block not in prompt:
         prompt = f"{prompt}\n\n{vm_block}"
 
@@ -80,7 +79,7 @@ def main() -> int:
 
     patch_body = {
         "model": model,
-        "hooks": ELLIOT_VAPI_IDLE_HOOKS,
+        "hooks": [],
         "voicemailMessage": elliot_voicemail_message(key),
         "voicemailDetection": dict(ELLIOT_VOICEMAIL_DETECTION),
         **ELLIOT_START_SPEAKING_PLAN_IVR,
@@ -98,7 +97,7 @@ def main() -> int:
         f"  - voicemailDetection provider=vapi\n"
         f"  - voicemailMessage: {elliot_voicemail_message(key)[:80]}...\n"
         f"  - IVR smartEndpointing\n"
-        f"  - idle hooks ({len(ELLIOT_VAPI_IDLE_HOOKS)})"
+        "  - idle hooks cleared (conflict with voicemail auto-play)"
     )
     return 0
 

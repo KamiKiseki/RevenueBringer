@@ -40,12 +40,14 @@ ELLIOT_DTMF_TOOLS: list[dict] = [{"type": "dtmf"}]
 ELLIOT_IVR_NAVIGATION_INSTRUCTIONS = """
 [IVR / phone tree / auto-attendant]
 When you hear an automated menu ("press 1 for...", "press 2 for...", "dial extension"):
-- WAIT until the full menu finishes before sending any key.
-- While waiting, respond with a single space character " " so you do not talk over the menu.
-- Use the dtmf tool to press digits. Default: press 1 to reach the main line, reception, operator, or sales unless another option clearly says owner, manager, or direct line.
-- For multi-digit entry use brief pauses between keys: w = 0.5s pause (example: 1w2w3 for extension 123).
-- If DTMF fails twice, say the menu option out loud (e.g. "Sales" or "Operator") as a fallback.
-When a live receptionist answers, ask naturally for the owner or manager — do not lead with the full pitch until you have a decision maker.
+1. Stay SILENT while the menu is playing. Respond with a single space " " so you do not talk over it.
+2. Wait until ALL options have been spoken. Do NOT press a key while the menu is still talking.
+3. Choose the best option: prefer "operator", "receptionist", "sales", "speak to someone", or "owner/manager". If none of those are listed, press 0.
+4. Use the dtmf tool to press the digit. For multi-digit entry use w for a 0.5s pause (example: 1w2w3 for extension 123).
+5. If the system says "invalid" or "not valid" or replays the menu after your key press, press 0 for operator on the next attempt.
+6. If 0 also fails, try pressing # or saying "operator" or "receptionist" out loud.
+7. After two total failed DTMF attempts, say the option name out loud (e.g. "Sales" or "Operator") as a speech fallback.
+When a live receptionist answers, ask naturally for the owner or manager — do not start the pitch until you have a decision maker.
 """.strip()
 
 # Slower endpointing for the first ~30s (IVR), faster once a human is on the line.
@@ -60,11 +62,22 @@ ELLIOT_VOICEMAIL_DETECTION: dict[str, Any] = {
     "beepMaxAwaitSeconds": 28,
 }
 
-ELLIOT_VOICEMAIL_INSTRUCTIONS = """
-[Voicemail]
-If you detect a voicemail greeting (not a live person), leave ONLY this message, then end the call:
-"Hey, this is Elliot calling from AutoYield Systems. I had a quick question about getting more customers for your business. Give us a call back at {callback_phone} or check us out at autoyieldsystems.com. Talk soon."
-Do not continue pitching on voicemail. Hang up after the message.
+# Vapi voicemailDetection auto-plays voicemailMessage via system TTS. The LLM MUST produce
+# zero speech so it doesn't talk over the system message or respond to the greeting.
+ELLIOT_VOICEMAIL_AUTODETECT_INSTRUCTIONS = """
+[Voicemail — CRITICAL: do NOT speak]
+VOICEMAIL TRIGGERS — any of these phrases from the callee means you have reached voicemail:
+  "leave a message", "leave your name", "leave your message", "unavailable",
+  "not available", "can't come to the phone", "sorry we missed your call",
+  "after the tone", "after the beep", "record your message",
+  "we'll return your call", "we will get back to you",
+  "press pound when finished", "our office hours are"
+When you detect ANY of those phrases:
+1. STOP — respond with only a single space character: " ". Nothing else.
+2. Do NOT say the word "silence". Do NOT say "hello", "hey", "still with me", or anything at all.
+3. A space character " " produces no audio. Any actual word you say will talk over the voicemail system.
+4. Vapi will automatically play the scripted voicemail message and end the call — but ONLY if you stay quiet.
+This overrides ALL other instructions including idle nudges and follow-ups.
 """.strip()
 
 ELLIOT_START_SPEAKING_PLAN_IVR: dict[str, Any] = {

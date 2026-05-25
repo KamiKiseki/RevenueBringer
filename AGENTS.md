@@ -65,3 +65,4 @@ After meaningful decisions in chat, append a dated one-line note under **Changel
 - **2026-05-07** — Hardened Vapi reply/tier call prompts in `server.py` to use concise non-monologue instructions and explicit `first_message` for webhook routers.
 - **2026-05-15** — Customer referral tracking: `referral_clicks`, `referral_vouchers`, `Lead.client_slug`, `/ref/{slug}` landing + conversion redirect, voucher redeem on client dashboard, proof/admin referral stats (`referral_tracking.py`).
 - **2026-05-15** — Instantly ops (`instantly_ops.py`, `/ops/instantly-sync`), social outreach (`social_outreach.py`), Elliot cold caller (`cold_caller.py`); jobs via `ops_scheduler` on health monitor APScheduler.
+- **2026-05-19** — Outbound default Telnyx BYO (`VAPI_PHONE_NUMBER_ID`); voicemail auto-play: no LLM VM script/idle hooks when `voicemailDetection` enabled (see `vapi_phone.py`, `push_elliot_prompt_to_vapi.py`).

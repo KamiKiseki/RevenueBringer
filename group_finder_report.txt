@@ -1,0 +1,56 @@
+============================================================
+  AutoYield — Outreach Group Finder Report
+  Generated: 2026-05-25 03:28 UTC
+============================================================
+
+--- Groups found per platform ---
+  nextdoor       20
+  whatsapp       17
+  facebook       16
+  reddit         14
+  telegram       13
+  linkedin       13
+  discord        12
+  TOTAL         105
+
+--- Recommended targets (top 25, sorted by size & relevance) ---
+   1. [discord] Roofing & Construction  — unknown size  (Roofing)  [pending_manual_search]
+   2. [discord] Dental Practice Owners  — unknown size  (Dental)  [pending_manual_search]
+   3. [discord] Gym & Fitness Business  — unknown size  (Gyms)  [pending_manual_search]
+   4. [discord] Home Services Contractors  — unknown size  (HVAC)  [pending_manual_search]
+   5. [discord] Insurance Professionals  — unknown size  (Insurance)  [pending_manual_search]
+   6. [discord] Entrepreneur & Business Owners  — unknown size  (general)  [pending_manual_search]
+   7. [discord] Med Spa & Aesthetics  — unknown size  (Med Spa)  [pending_manual_search]
+   8. [discord] Lead Generation & Sales  — unknown size  (general)  [pending_manual_search]
+   9. [discord] Legal Professionals  — unknown size  (Law)  [pending_manual_search]
+  10. [discord] Real Estate Investing  — unknown size  (Real Estate)  [pending_manual_search]
+  11. [discord] Small Business Marketing  — unknown size  (general)  [pending_manual_search]
+  12. [discord] Side Hustle & Freelance  — unknown size  (general)  [pending_manual_search]
+  13. [facebook] San Antonio Gyms professionals  — unknown size  (Gyms)  [pending_manual_search]
+  14. [facebook] San Antonio Med Spa professionals  — unknown size  (Med Spa)  [pending_manual_search]
+  15. [facebook] San Antonio HVAC contractors  — unknown size  (HVAC)  [pending_manual_search]
+  16. [facebook] San Antonio Auto Body contractors  — unknown size  (Auto Body)  [pending_manual_search]
+  17. [facebook] Texas small business network  — unknown size  (general)  [pending_manual_search]
+  18. [facebook] San Antonio Plumbers contractors  — unknown size  (Plumbers)  [pending_manual_search]
+  19. [facebook] San Antonio small business  — unknown size  (general)  [pending_manual_search]
+  20. [facebook] San Antonio Real Estate professionals  — unknown size  (Real Estate)  [pending_manual_search]
+  21. [facebook] Texas entrepreneurs  — unknown size  (general)  [pending_manual_search]
+  22. [facebook] San Antonio Law professionals  — unknown size  (Law)  [pending_manual_search]
+  23. [facebook] San Antonio entrepreneurs  — unknown size  (general)  [pending_manual_search]
+  24. [facebook] San Antonio Dental professionals  — unknown size  (Dental)  [pending_manual_search]
+  25. [facebook] San Antonio business owners  — unknown size  (general)  [pending_manual_search]
+
+--- Groups per niche ---
+  general            44
+  HVAC                7
+  Real Estate         7
+  Roofing             6
+  Med Spa             6
+  Law                 6
+  Insurance           6
+  Gyms                6
+  Plumbers            6
+  Dental              6
+  Auto Body           5
+
+============================================================

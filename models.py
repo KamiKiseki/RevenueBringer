@@ -371,6 +371,25 @@ class EmailSequence(Base):
     )
 
 
+class OutreachGroup(Base):
+    __tablename__ = "outreach_groups"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    platform: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    group_name: Mapped[str] = mapped_column(String(500), nullable=False)
+    group_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    member_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    niche: Mapped[str | None] = mapped_column(String(120), nullable=True, index=True)
+    city: Mapped[str | None] = mapped_column(String(120), nullable=True, index=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending", index=True)
+    found_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc), index=True
+    )
+    last_posted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    total_posts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    total_responses: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
 class SystemLog(Base):
     __tablename__ = "system_logs"
 

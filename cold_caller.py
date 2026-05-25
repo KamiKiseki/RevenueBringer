@@ -12,7 +12,6 @@ import requests
 from models import ColdCallAttempt, Lead, get_session, log_system_event
 from outreach import is_suppressed
 from vapi_phone import (
-    elliot_voicemail_instructions,
     normalize_us_e164,
     place_vapi_outbound_call,
     vapi_customer_name,
@@ -42,13 +41,11 @@ If you reach the owner or manager:
 Never monologue. Do not read these instructions aloud."""
     + "\n\n"
     + ELLIOT_IVR_NAVIGATION_INSTRUCTIONS
-    + "\n\n"
-    + "{voicemail_block}"
 )
 
 
 def _cold_call_system_prompt() -> str:
-    return ELLIOT_COLD_SYSTEM.format(voicemail_block=elliot_voicemail_instructions())
+    return ELLIOT_COLD_SYSTEM
 
 _TEST_NAME_MARKERS = ("test biz", "test business", "live dial", "fallback dial", "ratelimit fix", "live call now")
 
@@ -113,11 +110,6 @@ def _place_vapi_call(lead: Lead, attempt: ColdCallAttempt) -> tuple[bool, str, s
             return True, "webhook_ok", str(cid) if cid else None
         return False, f"webhook_{resp.status_code}", None
 
-    try:
-        from templates import ELLIOT_VAPI_IDLE_HOOKS
-    except ImportError:
-        ELLIOT_VAPI_IDLE_HOOKS = []
-
     return place_vapi_outbound_call(
         e164=e164,
         customer_name=vapi_customer_name(lead.owner_name, lead.business_name),
@@ -127,7 +119,6 @@ def _place_vapi_call(lead: Lead, attempt: ColdCallAttempt) -> tuple[bool, str, s
         business_name=str(lead.business_name or ""),
         system_prompt=_cold_call_system_prompt(),
         extra_variables={"cold_call_attempt_id": str(attempt.id)},
-        hooks=ELLIOT_VAPI_IDLE_HOOKS,
         api_key=api_key,
     )
 

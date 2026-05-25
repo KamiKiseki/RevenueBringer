@@ -72,11 +72,10 @@ def elliot_voicemail_message(api_key: str | None = None) -> str:
     )
 
 
-def elliot_voicemail_instructions(api_key: str | None = None) -> str:
-    from templates import ELLIOT_VOICEMAIL_INSTRUCTIONS
+def elliot_voicemail_autodetect_instructions() -> str:
+    from templates import ELLIOT_VOICEMAIL_AUTODETECT_INSTRUCTIONS
 
-    phone = format_phone_for_speech(resolve_callback_phone_e164(api_key))
-    return ELLIOT_VOICEMAIL_INSTRUCTIONS.format(callback_phone=phone)
+    return ELLIOT_VOICEMAIL_AUTODETECT_INSTRUCTIONS
 
 
 def vapi_customer_name(owner_name: str | None, business_name: str | None, *, max_len: int = 40) -> str:
@@ -90,6 +89,38 @@ def vapi_customer_name(owner_name: str | None, business_name: str | None, *, max
 def _response_implies_transport_failure(resp: requests.Response) -> bool:
     text = (resp.text or "").lower()
     return any(m in text for m in VAPI_TRANSPORT_MARKERS) or resp.status_code in {403, 502, 503}
+
+
+def _ended_reason_implies_transport_failure(ended_reason: str | None) -> bool:
+    er = (ended_reason or "").lower()
+    return any(m in er for m in VAPI_TRANSPORT_MARKERS)
+
+
+def _poll_call_start_transport_failure(call_id: str, api_key: str, *, max_wait: float = 22.0) -> bool:
+    """True if the call ended quickly with Telnyx/BYO transport failure at start."""
+    deadline = time.time() + max_wait
+    while time.time() < deadline:
+        try:
+            resp = requests.get(
+                f"https://api.vapi.ai/call/{call_id}",
+                headers={"Authorization": f"Bearer {api_key}"},
+                timeout=12,
+            )
+            if resp.status_code >= 300:
+                return False
+            data = resp.json() or {}
+            er = str(data.get("endedReason") or "")
+            status = str(data.get("status") or "").lower()
+            if _ended_reason_implies_transport_failure(er):
+                return True
+            if status in {"in-progress", "ringing", "forwarding", "answered"}:
+                return False
+            if status == "ended" and er:
+                return False
+        except Exception:
+            return False
+        time.sleep(2)
+    return False
 
 
 def list_vapi_phone_numbers(api_key: str) -> list[dict[str, Any]]:
@@ -130,20 +161,23 @@ def discover_vapi_managed_phone_number_id(api_key: str, *, exclude_id: str = "")
 
 
 def discover_fallback_phone_number_id(api_key: str, *, exclude_id: str = "") -> str:
-    """HTTP retry target — always prefer Vapi-managed over Telnyx BYO."""
+    """HTTP retry target when Telnyx BYO transport fails — Vapi-managed number."""
     return discover_vapi_managed_phone_number_id(api_key, exclude_id=exclude_id)
 
 
 def resolve_outbound_phone_number_id(api_key: str | None = None) -> str:
     """
     Caller ID for outbound /call.
-    Default: Vapi-managed (Telnyx BYO often returns HTTP 200 then fails at start with get transport).
+    Default: Telnyx BYO (VAPI_PHONE_NUMBER_ID). Fallback to Vapi-managed only on transport errors.
     """
     api_key = (api_key or os.getenv("VAPI_API_KEY", "")).strip()
     explicit = os.getenv("VAPI_OUTBOUND_PHONE_NUMBER_ID", "").strip()
+    telnyx_id = os.getenv("VAPI_PHONE_NUMBER_ID", "").strip()
     if explicit:
         return explicit
-    prefer_vapi = os.getenv("VAPI_PREFER_VAPI_TRANSPORT", "true").strip().lower() in {
+    if telnyx_id:
+        return telnyx_id
+    prefer_vapi = os.getenv("VAPI_PREFER_VAPI_TRANSPORT", "false").strip().lower() in {
         "1",
         "true",
         "yes",
@@ -153,7 +187,7 @@ def resolve_outbound_phone_number_id(api_key: str | None = None) -> str:
         managed = discover_vapi_managed_phone_number_id(api_key)
         if managed:
             return managed
-    return os.getenv("VAPI_PHONE_NUMBER_ID", "").strip()
+    return ""
 
 
 def build_vapi_call_payload(
@@ -185,7 +219,7 @@ def build_vapi_call_payload(
     if enable_ivr and ELLIOT_IVR_NAVIGATION_INSTRUCTIONS not in prompt_text:
         prompt_text = f"{prompt_text}\n\n{ELLIOT_IVR_NAVIGATION_INSTRUCTIONS}".strip()
     if enable_voicemail:
-        vm_instr = elliot_voicemail_instructions(api_key)
+        vm_instr = elliot_voicemail_autodetect_instructions()
         if vm_instr not in prompt_text:
             prompt_text = f"{prompt_text}\n\n{vm_instr}".strip()
     variables = {
@@ -209,7 +243,8 @@ def build_vapi_call_payload(
     if enable_voicemail:
         overrides["voicemailMessage"] = elliot_voicemail_message(api_key)
         overrides["voicemailDetection"] = dict(ELLIOT_VOICEMAIL_DETECTION)
-    if hooks:
+        # Idle hooks talk over VM greetings and block auto-play; Vapi handles VM via detection + message.
+    elif hooks:
         overrides["hooks"] = hooks
     if credential_id:
         overrides["credentialIds"] = [credential_id]
@@ -273,13 +308,7 @@ def place_vapi_outbound_call(
             timeout=timeout,
         )
 
-    # If still pointed at Telnyx BYO, force Vapi-managed outbound (fixes get transport at call start).
     chosen = phone_number_id
-    if telnyx_primary and chosen == telnyx_primary:
-        managed = discover_vapi_managed_phone_number_id(api_key, exclude_id=chosen)
-        if managed:
-            chosen = managed
-
     resp = _post(chosen)
     if resp.status_code == 429:
         for wait in (2, 4):
@@ -305,6 +334,27 @@ def place_vapi_outbound_call(
     if resp.status_code < 300:
         data = resp.json() if resp.content else {}
         call_id = data.get("id") or data.get("callId")
+        if (
+            enable_fallback
+            and call_id
+            and telnyx_primary
+            and chosen == telnyx_primary
+            and _poll_call_start_transport_failure(str(call_id), api_key)
+        ):
+            fallback = discover_fallback_phone_number_id(api_key, exclude_id=chosen)
+            if fallback and fallback != chosen:
+                retry = _post(fallback)
+                if retry.status_code < 300:
+                    data = retry.json() if retry.content else {}
+                    call_id = data.get("id") or data.get("callId")
+                    chosen = fallback
+                elif retry.status_code == 429:
+                    time.sleep(2)
+                    retry = _post(fallback)
+                    if retry.status_code < 300:
+                        data = retry.json() if retry.content else {}
+                        call_id = data.get("id") or data.get("callId")
+                        chosen = fallback
         provider_hint = "vapi-managed" if chosen != telnyx_primary else "telnyx-byo"
         return True, f"placed:{chosen}:{provider_hint}", str(call_id) if call_id else None
 
