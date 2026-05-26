@@ -13,11 +13,27 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 load_dotenv()
 
 
+def _is_hosted_environment() -> bool:
+    return any(
+        os.getenv(name)
+        for name in (
+            "RAILWAY_ENVIRONMENT",
+            "RAILWAY_ENVIRONMENT_NAME",
+            "RAILWAY_SERVICE_NAME",
+            "RAILWAY_PROJECT_ID",
+            "RENDER",
+            "FLY_APP_NAME",
+        )
+    )
+
+
 def _normalize_database_url(raw: str | None) -> str:
     """
     Resolve DATABASE_URL for SQLAlchemy. No silent switch away from an explicit Postgres URL.
     """
     if not (raw or "").strip():
+        if _is_hosted_environment():
+            raise RuntimeError("DATABASE_URL is required in hosted environments.")
         return "sqlite:///hvac_leads.db"
     u = str(raw).strip()
     if u.startswith("sqlite:"):
