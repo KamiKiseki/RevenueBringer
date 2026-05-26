@@ -483,10 +483,26 @@ async def health_check():
 
 
 # ---------------------------------------------------------------------------
+# Mount Flask (all existing routes) as fallback under the same ASGI server.
+# FastAPI routes (/media-stream, /webhooks/telnyx, /health) take priority;
+# everything else falls through to Flask.
+# ---------------------------------------------------------------------------
+
+try:
+    from a2wsgi import WSGIMiddleware
+    from server import app as flask_app  # noqa: E402
+
+    app.mount("/", WSGIMiddleware(flask_app))
+    log.info("Flask app mounted under ASGI voice server")
+except Exception as _mount_exc:
+    log.warning("Could not mount Flask app: %s (voice-only mode)", _mount_exc)
+
+
+# ---------------------------------------------------------------------------
 # Entrypoint
 # ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
     import uvicorn
-    port = int(os.getenv("VOICE_SERVER_PORT", "8001"))
+    port = int(os.getenv("PORT", os.getenv("VOICE_SERVER_PORT", "8001")))
     uvicorn.run("voice_server:app", host="0.0.0.0", port=port, log_level="info")

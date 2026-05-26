@@ -19,10 +19,10 @@ mutation variableCollectionUpsert($input: VariableCollectionUpsertInput!) {
 """
 
 VARS = {
-    "VAPI_ENABLE_FALLBACK": "true",
-    "VAPI_PREFER_VAPI_TRANSPORT": "true",
-    "VAPI_OUTBOUND_PHONE_NUMBER_ID": "3a4b6640-55f5-413b-b094-12ce83674f16",
-    "VAPI_FALLBACK_PHONE_NUMBER_ID": "3a4b6640-55f5-413b-b094-12ce83674f16",
+    "TELNYX_CONNECTION_ID": "2956401501670474758",
+    "TELNYX_PHONE_NUMBER": "+12103529032",
+    "VOICE_SERVER_URL": "https://autoyieldsystems.com/voice",
+    "CUSTOM_CALLER_ENABLED": "true",
 }
 
 

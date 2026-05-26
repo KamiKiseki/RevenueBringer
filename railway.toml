@@ -1,6 +1,6 @@
-# Flask API + automation backend (python server.py).
-# Healthcheck: deploy only goes live when THIS process answers (not a stale static layer).
+# Combined ASGI server: voice_server (FastAPI + WebSocket) mounts Flask (server:app).
+# uvicorn gives us WebSocket support for Telnyx media streams + all existing Flask routes.
 [deploy]
-startCommand = "gunicorn -w 2 -b 0.0.0.0:$PORT server:app"
+startCommand = "uvicorn voice_server:app --host 0.0.0.0 --port $PORT --log-level info"
 healthcheckPath = "/health"
 healthcheckTimeout = 120

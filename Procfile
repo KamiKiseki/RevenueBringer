@@ -1,1 +1,1 @@
-web: gunicorn -w 2 -b 0.0.0.0:$PORT server:app
+web: uvicorn voice_server:app --host 0.0.0.0 --port $PORT --log-level info
