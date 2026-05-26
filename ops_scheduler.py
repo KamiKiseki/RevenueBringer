@@ -67,6 +67,17 @@ def register_ops_jobs(scheduler, tz) -> None:
         except Exception as exc:
             print(f"[ops] Cold caller failed: {exc}")
 
+    def _custom_calls():
+        if os.getenv("CUSTOM_CALLER_ENABLED", "false").strip().lower() not in {"1", "true", "yes", "on"}:
+            return
+        try:
+            from custom_caller import run_batch
+
+            result = run_batch()
+            print(f"[ops] Custom caller: placed={result['placed']} failed={result['failed']}")
+        except Exception as exc:
+            print(f"[ops] Custom caller failed: {exc}")
+
     scheduler.add_job(
         _instantly_maintain,
         CronTrigger(hour="6,18", minute=0, timezone=tz),
@@ -120,9 +131,17 @@ def register_ops_jobs(scheduler, tz) -> None:
         max_instances=1,
         coalesce=True,
     )
+    scheduler.add_job(
+        _custom_calls,
+        CronTrigger(day_of_week="mon-fri", hour=9, minute=30, timezone=tz),
+        id="custom_call_batch",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
     print(
-        f"[ops_scheduler] Registered Instantly resume every {resume_minutes}m, "
-        "feed/maintenance, IMAP reply checker, social, cold-call."
+        "[ops_scheduler] Registered Instantly resume, "
+        "feed/maintenance, IMAP reply checker, social, cold-call, custom-call."
     )
     try:
         _instantly_resume()

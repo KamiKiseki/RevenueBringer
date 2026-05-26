@@ -371,6 +371,24 @@ class EmailSequence(Base):
     )
 
 
+class CustomCallLog(Base):
+    __tablename__ = "custom_call_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    lead_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    business_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    phone: Mapped[str] = mapped_column(String(64), nullable=False)
+    call_duration_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    transcript: Mapped[str | None] = mapped_column(Text, nullable=True)
+    outcome: Mapped[str] = mapped_column(String(32), nullable=False, default="no_answer", index=True)
+    telnyx_call_control_id: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
+    direction: Mapped[str] = mapped_column(String(16), nullable=False, default="outbound", index=True)
+    call_timestamp: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc), index=True
+    )
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class OutreachGroup(Base):
     __tablename__ = "outreach_groups"
 
