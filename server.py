@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import hmac
 from datetime import datetime, timezone
 from io import BytesIO
 from uuid import uuid4
@@ -71,6 +72,62 @@ PANDADOC_API_KEY = os.getenv("PANDADOC_API_KEY", "")
 PANDADOC_TEMPLATE_ID = os.getenv("PANDADOC_TEMPLATE_ID", "VrZWq6WpiDVFMkh328wsb9")
 PANDADOC_SENDER_EMAIL = os.getenv("PANDADOC_SENDER_EMAIL", "")
 PANDADOC_API_URL = "https://api.pandadoc.com/public/v1/documents"
+ADMIN_ACTION_TOKEN = os.getenv("ADMIN_ACTION_TOKEN", "").strip()
+WEBHOOK_SHARED_SECRET = os.getenv("WEBHOOK_SHARED_SECRET", "").strip()
+VAPI_WEBHOOK_TOKEN = os.getenv("VAPI_WEBHOOK_TOKEN", "").strip()
+PANDADOC_WEBHOOK_SECRET = os.getenv("PANDADOC_WEBHOOK_SECRET", "").strip()
+_TRUTHY_ENV_VALUES = {"1", "true", "yes", "on"}
+
+
+def _env_truthy(name: str) -> bool:
+    return os.getenv(name, "").strip().lower() in _TRUTHY_ENV_VALUES
+
+
+def _flask_debug_enabled() -> bool:
+    return _env_truthy("SERVER_DEBUG") or _env_truthy("FLASK_DEBUG")
+
+
+def _extract_request_token() -> str:
+    auth = request.headers.get("Authorization", "").strip()
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    for header in ("X-Admin-Action-Token", "X-Webhook-Token", "X-PandaDoc-Webhook-Secret"):
+        token = request.headers.get(header, "").strip()
+        if token:
+            return token
+    if request.is_json:
+        payload = request.get_json(silent=True) or {}
+        for key in ("token", "secret", "webhook_token"):
+            token = str(payload.get(key) or "").strip()
+            if token:
+                return token
+    return ""
+
+
+def _require_token(configured_tokens: list[str], label: str):
+    tokens = [token for token in configured_tokens if token]
+    if not tokens:
+        return jsonify({"ok": False, "error": f"{label} is not configured"}), 503
+    supplied = _extract_request_token()
+    if supplied and any(hmac.compare_digest(supplied, token) for token in tokens):
+        return None
+    return jsonify({"ok": False, "error": "unauthorized"}), 401
+
+
+def _require_admin_action():
+    return _require_token([ADMIN_ACTION_TOKEN], "admin action token")
+
+
+def _require_internal_webhook():
+    return _require_token([WEBHOOK_SHARED_SECRET, ADMIN_ACTION_TOKEN], "webhook shared secret")
+
+
+def _require_vapi_webhook():
+    return _require_token([VAPI_WEBHOOK_TOKEN, WEBHOOK_SHARED_SECRET, ADMIN_ACTION_TOKEN], "Vapi webhook token")
+
+
+def _require_pandadoc_webhook():
+    return _require_token([PANDADOC_WEBHOOK_SECRET, WEBHOOK_SHARED_SECRET, ADMIN_ACTION_TOKEN], "PandaDoc webhook secret")
 
 
 def deliver_paid_lead_package(lead: Lead) -> None:
@@ -214,10 +271,14 @@ def _trigger_tier_offer_vapi(lead: Lead) -> None:
     )
     _append_lead_log(lead, "TEXT", f"Tier-offer SMS drafted: {offer.sms[:120]}...")
     _append_lead_log(lead, "EMAIL", f"Tier-offer email drafted; subject='{offer.email_subject}'")
+    webhook_auth_instruction = ""
+    if VAPI_WEBHOOK_TOKEN:
+        webhook_auth_instruction = " Include webhook_token from your configured VAPI_WEBHOOK_TOKEN in the JSON body."
     pitch_prompt = (
         f"{DEFAULT_VAPI_SYSTEM_PROMPT} Use this script verbatim for the offer: {offer.call_script} "
         "When the owner decides, POST to /webhooks/offer_selection JSON with correlation_id and "
         "choice trial_14 or month_30 (aliases: trial/month, 300/500)."
+        f"{webhook_auth_instruction}"
     )
     _trigger_vapi_call(lead, pitch_prompt, purpose="tier_offer_pitch")
 
@@ -373,6 +434,9 @@ def create_automated_checkout(agreement_row: Agreement) -> str:
 
 @app.post("/automation/intake")
 def automation_intake():
+    guard = _require_internal_webhook()
+    if guard:
+        return guard
     payload = request.get_json(force=True, silent=True) or {}
     name = (payload.get("name") or payload.get("owner_name") or "").strip()
     business_name = (payload.get("business_name") or payload.get("company") or name or "").strip()
@@ -421,6 +485,9 @@ def automation_intake():
 @app.post("/automation/hook-deliver")
 def hook_deliver_free_leads():
     """Proof phase (Hook): increment leads_sent + proof SMS/email drafts; may trigger tier-offer Vapi."""
+    guard = _require_internal_webhook()
+    if guard:
+        return guard
     payload = request.get_json(force=True, silent=True) or {}
     cid = (payload.get("correlation_id") or "").strip()
     biz = (payload.get("business_name") or "").strip()
@@ -466,6 +533,9 @@ def hook_deliver_free_leads():
 @app.post("/webhooks/offer_selection")
 def offer_selection_webhook():
     """Pivot / Close: client chose trial vs month — PandaDoc Term + Stripe branch keyed by correlation_id."""
+    guard = _require_vapi_webhook()
+    if guard:
+        return guard
     payload = request.get_json(force=True, silent=True) or {}
     cid = (payload.get("correlation_id") or payload.get("client_reference_id") or "").strip()
     biz = (payload.get("business_name") or "").strip()
@@ -505,6 +575,9 @@ def offer_selection_webhook():
 
 @app.post("/webhooks/vapi")
 def vapi_webhook():
+    guard = _require_vapi_webhook()
+    if guard:
+        return guard
     event = request.get_json(force=True, silent=True) or {}
     lead_payload = event.get("lead") or event.get("lead_data") or {}
     call_payload = event.get("call") or {}
@@ -573,6 +646,9 @@ def vapi_webhook():
 
 @app.post("/webhooks/pandadoc")
 def pandadoc_webhook():
+    guard = _require_pandadoc_webhook()
+    if guard:
+        return guard
     payload = request.get_json(force=True, silent=True) or {}
     event_type = str(payload.get("event_type") or payload.get("event") or "").lower()
     data = payload.get("data") or {}
@@ -606,6 +682,9 @@ def pandadoc_webhook():
 
 @app.post("/agreements/<int:agreement_id>/create-checkout")
 def create_checkout_for_agreement(agreement_id: int):
+    guard = _require_admin_action()
+    if guard:
+        return guard
     with get_session() as db:
         agreement = db.query(Agreement).filter(Agreement.id == agreement_id).first()
         if agreement is None:
@@ -630,14 +709,15 @@ def create_checkout_for_agreement(agreement_id: int):
 
 @app.post("/webhooks/stripe")
 def stripe_webhook():
+    if not STRIPE_WEBHOOK_SECRET:
+        _record_error("stripe", "webhook_secret_missing", RuntimeError("STRIPE_WEBHOOK_SECRET is not configured"))
+        return jsonify({"ok": False, "error": "STRIPE_WEBHOOK_SECRET is not configured"}), 503
+
     payload = request.data
     signature = request.headers.get("Stripe-Signature", "")
 
     try:
-        if STRIPE_WEBHOOK_SECRET:
-            event = stripe.Webhook.construct_event(payload, signature, STRIPE_WEBHOOK_SECRET)
-        else:
-            event = request.get_json(force=True)
+        event = stripe.Webhook.construct_event(payload, signature, STRIPE_WEBHOOK_SECRET)
     except Exception as exc:
         _record_error("stripe", "webhook_parse", exc)
         return jsonify({"ok": False, "error": str(exc)}), 400
@@ -648,36 +728,63 @@ def stripe_webhook():
     if event.get("type") == "checkout.session.completed":
         session_obj = event["data"]["object"]
         metadata = session_obj.get("metadata", {})
-        customer_email = (
-            session_obj.get("customer_details", {}).get("email")
-            or metadata.get("email")
-        )
-        correlation_id = metadata.get("correlation_id") or session_obj.get("client_reference_id")
+        correlation_id = str(metadata.get("correlation_id") or session_obj.get("client_reference_id") or "").strip()
+        if not correlation_id:
+            _record_error("stripe", "missing_correlation_id", RuntimeError("Stripe session missing correlation_id"))
+            return jsonify({"ok": False, "error": "missing correlation_id"}), 400
+        if session_obj.get("payment_status") != "paid":
+            _record_error(
+                "stripe",
+                "checkout_not_paid",
+                RuntimeError(f"Unexpected payment_status={session_obj.get('payment_status')!r}"),
+                correlation_id=correlation_id,
+            )
+            return jsonify({"ok": False, "error": "checkout session is not paid"}), 400
         amount_total = int(session_obj.get("amount_total") or 0)
         stripe_tx_id = session_obj.get("payment_intent") or session_obj.get("id")
         print(
-            f"[STRIPE] Payment received. email={customer_email} amount={amount_total} "
+            f"[STRIPE] Payment received. amount={amount_total} "
             f"correlation_id={correlation_id}"
         )
 
         with get_session() as db:
-            agreement = None
-            if correlation_id:
-                agreement = db.query(Agreement).filter(Agreement.correlation_id == correlation_id).first()
-            if agreement is None and customer_email:
-                agreement = db.query(Agreement).filter(Agreement.client_email == customer_email).first()
+            agreement = db.query(Agreement).filter(Agreement.correlation_id == correlation_id).first()
+            if agreement is None:
+                _record_error(
+                    "stripe",
+                    "agreement_not_found",
+                    RuntimeError("No agreement matched Stripe correlation_id"),
+                    correlation_id=correlation_id,
+                )
+                return jsonify({"ok": False, "error": "agreement not found"}), 404
+            expected_amount = agreement.stripe_plan_amount_cents
+            if expected_amount is None:
+                _term, expected_amount, _label = _offer_term_label(agreement.offer_kind or "trial_14")
+            if int(expected_amount) != amount_total:
+                _record_error(
+                    "stripe",
+                    "amount_mismatch",
+                    RuntimeError(f"amount_total={amount_total} expected={expected_amount}"),
+                    correlation_id=correlation_id,
+                )
+                return jsonify({"ok": False, "error": "amount mismatch"}), 400
 
-            if agreement:
+            already_processed = (
+                agreement.signing_status == AgreementStatus.PAID
+                and agreement.stripe_transaction_id
+                and str(agreement.stripe_transaction_id) == str(stripe_tx_id)
+            )
+            if not already_processed:
                 agreement.signing_status = AgreementStatus.PAID
                 agreement.stripe_transaction_id = str(stripe_tx_id)
                 _append_agreement_log(agreement, "PAY", f"Stripe payment confirmed; tx={stripe_tx_id}")
                 db.add(agreement)
 
             lead = None
-            if correlation_id:
+            if agreement.lead_id:
+                lead = db.query(Lead).filter(Lead.id == agreement.lead_id).first()
+            if lead is None:
                 lead = db.query(Lead).filter(Lead.correlation_id == correlation_id).first()
-            if lead is None and customer_email:
-                lead = db.query(Lead).filter(Lead.email == customer_email).first()
             if lead:
                 lead.status = LeadStatus.ACTIVE_CLIENT
                 _append_lead_log(
@@ -686,7 +793,8 @@ def stripe_webhook():
                     f"Payment confirmed amount_total_cents={amount_total}; tx={stripe_tx_id}",
                 )
                 db.add(lead)
-                deliver_paid_lead_package(lead)
+                if not already_processed:
+                    deliver_paid_lead_package(lead)
             db.commit()
 
     elif event.get("type") == "checkout.session.expired":
@@ -792,6 +900,9 @@ def reply_webhook():
 
 @app.post("/automation/start")
 def automation_start():
+    guard = _require_admin_action()
+    if guard:
+        return guard
     payload = request.get_json(force=True, silent=True) or {}
     if payload.get("niche"):
         set_setting("last_niche", str(payload.get("niche")))
@@ -807,6 +918,9 @@ def automation_start():
 
 @app.post("/automation/stop")
 def automation_stop():
+    guard = _require_admin_action()
+    if guard:
+        return guard
     stop_automation()
     return jsonify({"ok": True, **automation_status()})
 
@@ -821,6 +935,9 @@ def automation_next_target():
     """
     Manually rotate to a new random city+niche target.
     """
+    guard = _require_admin_action()
+    if guard:
+        return guard
     try:
         target = get_random_target(
             last_location=get_setting("last_location", ""),
@@ -843,6 +960,9 @@ def automation_next_target():
 
 @app.post("/automation/run-once")
 def automation_run_once():
+    guard = _require_admin_action()
+    if guard:
+        return guard
     payload = request.get_json(force=True, silent=True) or {}
     niche = (payload.get("niche") or get_setting("last_niche", "")).strip() or None
     location = (payload.get("location") or get_setting("last_location", "")).strip() or None
@@ -861,6 +981,9 @@ def automation_run_once():
 
 @app.post("/reports/daily/send")
 def send_daily_report():
+    guard = _require_admin_action()
+    if guard:
+        return guard
     result = create_and_send_daily_report(send_email=True)
     return jsonify({"ok": True, **result})
 
@@ -969,6 +1092,9 @@ def retry_last_failed():
     """
     One-click retry path for last failed automation run using current settings.
     """
+    guard = _require_admin_action()
+    if guard:
+        return guard
     try:
         niche = get_setting("last_niche", "").strip() or None
         location = get_setting("last_location", "").strip() or None
@@ -1063,6 +1189,9 @@ def sanitize_notes():
     """
     Remove legacy personal references from notes/audit logs.
     """
+    guard = _require_admin_action()
+    if guard:
+        return guard
     banned = ["dad", "father", "family", "personal brand", "stevie", "san antonio"]
     cleaned = 0
     with get_session() as db:
@@ -1195,4 +1324,4 @@ def handle_404(_e):
 if __name__ == "__main__":
     init_db()
     port = int(os.environ.get("PORT", 8080))
-    app.run(host="0.0.0.0", port=port, debug=True)
+    app.run(host="0.0.0.0", port=port, debug=_flask_debug_enabled())
