@@ -71,6 +71,15 @@ PANDADOC_API_KEY = os.getenv("PANDADOC_API_KEY", "")
 PANDADOC_TEMPLATE_ID = os.getenv("PANDADOC_TEMPLATE_ID", "VrZWq6WpiDVFMkh328wsb9")
 PANDADOC_SENDER_EMAIL = os.getenv("PANDADOC_SENDER_EMAIL", "")
 PANDADOC_API_URL = "https://api.pandadoc.com/public/v1/documents"
+_TRUTHY_ENV_VALUES = {"1", "true", "yes", "on"}
+
+
+def _env_truthy(name: str) -> bool:
+    return os.getenv(name, "").strip().lower() in _TRUTHY_ENV_VALUES
+
+
+def _flask_debug_enabled() -> bool:
+    return _env_truthy("SERVER_DEBUG") or _env_truthy("FLASK_DEBUG")
 
 
 def deliver_paid_lead_package(lead: Lead) -> None:
@@ -630,14 +639,15 @@ def create_checkout_for_agreement(agreement_id: int):
 
 @app.post("/webhooks/stripe")
 def stripe_webhook():
+    if not STRIPE_WEBHOOK_SECRET:
+        _record_error("stripe", "webhook_secret_missing", RuntimeError("STRIPE_WEBHOOK_SECRET is not configured"))
+        return jsonify({"ok": False, "error": "STRIPE_WEBHOOK_SECRET is not configured"}), 503
+
     payload = request.data
     signature = request.headers.get("Stripe-Signature", "")
 
     try:
-        if STRIPE_WEBHOOK_SECRET:
-            event = stripe.Webhook.construct_event(payload, signature, STRIPE_WEBHOOK_SECRET)
-        else:
-            event = request.get_json(force=True)
+        event = stripe.Webhook.construct_event(payload, signature, STRIPE_WEBHOOK_SECRET)
     except Exception as exc:
         _record_error("stripe", "webhook_parse", exc)
         return jsonify({"ok": False, "error": str(exc)}), 400
@@ -648,36 +658,63 @@ def stripe_webhook():
     if event.get("type") == "checkout.session.completed":
         session_obj = event["data"]["object"]
         metadata = session_obj.get("metadata", {})
-        customer_email = (
-            session_obj.get("customer_details", {}).get("email")
-            or metadata.get("email")
-        )
-        correlation_id = metadata.get("correlation_id") or session_obj.get("client_reference_id")
+        correlation_id = str(metadata.get("correlation_id") or session_obj.get("client_reference_id") or "").strip()
+        if not correlation_id:
+            _record_error("stripe", "missing_correlation_id", RuntimeError("Stripe session missing correlation_id"))
+            return jsonify({"ok": False, "error": "missing correlation_id"}), 400
+        if session_obj.get("payment_status") != "paid":
+            _record_error(
+                "stripe",
+                "checkout_not_paid",
+                RuntimeError(f"Unexpected payment_status={session_obj.get('payment_status')!r}"),
+                correlation_id=correlation_id,
+            )
+            return jsonify({"ok": False, "error": "checkout session is not paid"}), 400
         amount_total = int(session_obj.get("amount_total") or 0)
         stripe_tx_id = session_obj.get("payment_intent") or session_obj.get("id")
         print(
-            f"[STRIPE] Payment received. email={customer_email} amount={amount_total} "
+            f"[STRIPE] Payment received. amount={amount_total} "
             f"correlation_id={correlation_id}"
         )
 
         with get_session() as db:
-            agreement = None
-            if correlation_id:
-                agreement = db.query(Agreement).filter(Agreement.correlation_id == correlation_id).first()
-            if agreement is None and customer_email:
-                agreement = db.query(Agreement).filter(Agreement.client_email == customer_email).first()
+            agreement = db.query(Agreement).filter(Agreement.correlation_id == correlation_id).first()
+            if agreement is None:
+                _record_error(
+                    "stripe",
+                    "agreement_not_found",
+                    RuntimeError("No agreement matched Stripe correlation_id"),
+                    correlation_id=correlation_id,
+                )
+                return jsonify({"ok": False, "error": "agreement not found"}), 404
+            expected_amount = agreement.stripe_plan_amount_cents
+            if expected_amount is None:
+                _term, expected_amount, _label = _offer_term_label(agreement.offer_kind or "trial_14")
+            if int(expected_amount) != amount_total:
+                _record_error(
+                    "stripe",
+                    "amount_mismatch",
+                    RuntimeError(f"amount_total={amount_total} expected={expected_amount}"),
+                    correlation_id=correlation_id,
+                )
+                return jsonify({"ok": False, "error": "amount mismatch"}), 400
 
-            if agreement:
+            already_processed = (
+                agreement.signing_status == AgreementStatus.PAID
+                and agreement.stripe_transaction_id
+                and str(agreement.stripe_transaction_id) == str(stripe_tx_id)
+            )
+            if not already_processed:
                 agreement.signing_status = AgreementStatus.PAID
                 agreement.stripe_transaction_id = str(stripe_tx_id)
                 _append_agreement_log(agreement, "PAY", f"Stripe payment confirmed; tx={stripe_tx_id}")
                 db.add(agreement)
 
             lead = None
-            if correlation_id:
+            if agreement.lead_id:
+                lead = db.query(Lead).filter(Lead.id == agreement.lead_id).first()
+            if lead is None:
                 lead = db.query(Lead).filter(Lead.correlation_id == correlation_id).first()
-            if lead is None and customer_email:
-                lead = db.query(Lead).filter(Lead.email == customer_email).first()
             if lead:
                 lead.status = LeadStatus.ACTIVE_CLIENT
                 _append_lead_log(
@@ -686,7 +723,8 @@ def stripe_webhook():
                     f"Payment confirmed amount_total_cents={amount_total}; tx={stripe_tx_id}",
                 )
                 db.add(lead)
-                deliver_paid_lead_package(lead)
+                if not already_processed:
+                    deliver_paid_lead_package(lead)
             db.commit()
 
     elif event.get("type") == "checkout.session.expired":
@@ -1195,4 +1233,4 @@ def handle_404(_e):
 if __name__ == "__main__":
     init_db()
     port = int(os.environ.get("PORT", 8080))
-    app.run(host="0.0.0.0", port=port, debug=True)
+    app.run(host="0.0.0.0", port=port, debug=_flask_debug_enabled())
