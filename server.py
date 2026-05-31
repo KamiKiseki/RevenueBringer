@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import hmac
 from datetime import datetime, timezone
 from io import BytesIO
 from uuid import uuid4
@@ -71,6 +72,59 @@ PANDADOC_API_KEY = os.getenv("PANDADOC_API_KEY", "")
 PANDADOC_TEMPLATE_ID = os.getenv("PANDADOC_TEMPLATE_ID", "VrZWq6WpiDVFMkh328wsb9")
 PANDADOC_SENDER_EMAIL = os.getenv("PANDADOC_SENDER_EMAIL", "")
 PANDADOC_API_URL = "https://api.pandadoc.com/public/v1/documents"
+
+
+def _truthy_env(name: str) -> bool:
+    return os.getenv(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _flask_debug_enabled() -> bool:
+    return _truthy_env("SERVER_DEBUG") or _truthy_env("FLASK_DEBUG")
+
+
+def _configured_secret(*names: str) -> str:
+    for name in names:
+        value = os.getenv(name, "").strip()
+        if value:
+            return value
+    return ""
+
+
+def _request_tokens() -> list[str]:
+    tokens: list[str] = []
+    auth = (request.headers.get("Authorization") or "").strip()
+    if auth.lower().startswith("bearer "):
+        tokens.append(auth[7:].strip())
+    for header in ("X-Admin-Token", "X-Webhook-Secret", "X-API-Key"):
+        value = (request.headers.get(header) or "").strip()
+        if value:
+            tokens.append(value)
+    return tokens
+
+
+def _require_shared_secret(*env_names: str):
+    expected = _configured_secret(*env_names)
+    if not expected:
+        return jsonify({"ok": False, "error": "shared_secret_not_configured"}), 503
+    for token in _request_tokens():
+        if hmac.compare_digest(token, expected):
+            return None
+    return jsonify({"ok": False, "error": "unauthorized"}), 401
+
+
+def _require_admin_auth():
+    return _require_shared_secret("ADMIN_API_TOKEN")
+
+
+def _require_webhook_auth(*specific_env_names: str):
+    return _require_shared_secret(*specific_env_names, "WEBHOOK_SHARED_SECRET")
+
+
+def _expected_payment_amount_cents(agreement: Agreement) -> int:
+    if agreement.stripe_plan_amount_cents:
+        return int(agreement.stripe_plan_amount_cents)
+    _, amount_cents, _ = _offer_term_label((agreement.offer_kind or "trial_14").strip().lower())
+    return amount_cents
 
 
 def deliver_paid_lead_package(lead: Lead) -> None:
@@ -373,6 +427,9 @@ def create_automated_checkout(agreement_row: Agreement) -> str:
 
 @app.post("/automation/intake")
 def automation_intake():
+    auth_response = _require_webhook_auth("INTERNAL_WEBHOOK_SECRET")
+    if auth_response:
+        return auth_response
     payload = request.get_json(force=True, silent=True) or {}
     name = (payload.get("name") or payload.get("owner_name") or "").strip()
     business_name = (payload.get("business_name") or payload.get("company") or name or "").strip()
@@ -421,6 +478,9 @@ def automation_intake():
 @app.post("/automation/hook-deliver")
 def hook_deliver_free_leads():
     """Proof phase (Hook): increment leads_sent + proof SMS/email drafts; may trigger tier-offer Vapi."""
+    auth_response = _require_webhook_auth("INTERNAL_WEBHOOK_SECRET")
+    if auth_response:
+        return auth_response
     payload = request.get_json(force=True, silent=True) or {}
     cid = (payload.get("correlation_id") or "").strip()
     biz = (payload.get("business_name") or "").strip()
@@ -466,6 +526,9 @@ def hook_deliver_free_leads():
 @app.post("/webhooks/offer_selection")
 def offer_selection_webhook():
     """Pivot / Close: client chose trial vs month — PandaDoc Term + Stripe branch keyed by correlation_id."""
+    auth_response = _require_webhook_auth("OFFER_SELECTION_WEBHOOK_SECRET")
+    if auth_response:
+        return auth_response
     payload = request.get_json(force=True, silent=True) or {}
     cid = (payload.get("correlation_id") or payload.get("client_reference_id") or "").strip()
     biz = (payload.get("business_name") or "").strip()
@@ -505,6 +568,9 @@ def offer_selection_webhook():
 
 @app.post("/webhooks/vapi")
 def vapi_webhook():
+    auth_response = _require_webhook_auth("VAPI_WEBHOOK_SECRET")
+    if auth_response:
+        return auth_response
     event = request.get_json(force=True, silent=True) or {}
     lead_payload = event.get("lead") or event.get("lead_data") or {}
     call_payload = event.get("call") or {}
@@ -573,6 +639,9 @@ def vapi_webhook():
 
 @app.post("/webhooks/pandadoc")
 def pandadoc_webhook():
+    auth_response = _require_webhook_auth("PANDADOC_WEBHOOK_SECRET")
+    if auth_response:
+        return auth_response
     payload = request.get_json(force=True, silent=True) or {}
     event_type = str(payload.get("event_type") or payload.get("event") or "").lower()
     data = payload.get("data") or {}
@@ -606,6 +675,9 @@ def pandadoc_webhook():
 
 @app.post("/agreements/<int:agreement_id>/create-checkout")
 def create_checkout_for_agreement(agreement_id: int):
+    auth_response = _require_admin_auth()
+    if auth_response:
+        return auth_response
     with get_session() as db:
         agreement = db.query(Agreement).filter(Agreement.id == agreement_id).first()
         if agreement is None:
@@ -633,11 +705,12 @@ def stripe_webhook():
     payload = request.data
     signature = request.headers.get("Stripe-Signature", "")
 
+    if not STRIPE_WEBHOOK_SECRET:
+        _record_error("stripe", "webhook_secret_missing", RuntimeError("STRIPE_WEBHOOK_SECRET is required"))
+        return jsonify({"ok": False, "error": "stripe_webhook_secret_not_configured"}), 503
+
     try:
-        if STRIPE_WEBHOOK_SECRET:
-            event = stripe.Webhook.construct_event(payload, signature, STRIPE_WEBHOOK_SECRET)
-        else:
-            event = request.get_json(force=True)
+        event = stripe.Webhook.construct_event(payload, signature, STRIPE_WEBHOOK_SECRET)
     except Exception as exc:
         _record_error("stripe", "webhook_parse", exc)
         return jsonify({"ok": False, "error": str(exc)}), 400
@@ -648,36 +721,42 @@ def stripe_webhook():
     if event.get("type") == "checkout.session.completed":
         session_obj = event["data"]["object"]
         metadata = session_obj.get("metadata", {})
-        customer_email = (
-            session_obj.get("customer_details", {}).get("email")
-            or metadata.get("email")
-        )
         correlation_id = metadata.get("correlation_id") or session_obj.get("client_reference_id")
+        correlation_id = str(correlation_id or "").strip()
         amount_total = int(session_obj.get("amount_total") or 0)
         stripe_tx_id = session_obj.get("payment_intent") or session_obj.get("id")
+        payment_status = str(session_obj.get("payment_status") or "").lower()
         print(
-            f"[STRIPE] Payment received. email={customer_email} amount={amount_total} "
+            f"[STRIPE] Payment received. amount={amount_total} "
             f"correlation_id={correlation_id}"
         )
+        if not correlation_id:
+            return jsonify({"ok": False, "error": "missing_correlation_id"}), 400
+        if payment_status != "paid":
+            return jsonify({"ok": False, "error": "payment_not_paid"}), 400
 
         with get_session() as db:
-            agreement = None
-            if correlation_id:
-                agreement = db.query(Agreement).filter(Agreement.correlation_id == correlation_id).first()
-            if agreement is None and customer_email:
-                agreement = db.query(Agreement).filter(Agreement.client_email == customer_email).first()
+            agreement = db.query(Agreement).filter(Agreement.correlation_id == correlation_id).first()
+            if agreement is None:
+                return jsonify({"ok": True, "ignored": True, "reason": "agreement_not_found"})
 
-            if agreement:
-                agreement.signing_status = AgreementStatus.PAID
-                agreement.stripe_transaction_id = str(stripe_tx_id)
-                _append_agreement_log(agreement, "PAY", f"Stripe payment confirmed; tx={stripe_tx_id}")
+            expected_amount = _expected_payment_amount_cents(agreement)
+            if amount_total != expected_amount:
+                _append_agreement_log(
+                    agreement,
+                    "PAY",
+                    f"Stripe payment rejected amount_total_cents={amount_total}; expected_cents={expected_amount}; tx={stripe_tx_id}",
+                )
                 db.add(agreement)
+                db.commit()
+                return jsonify({"ok": False, "error": "amount_mismatch"}), 400
 
-            lead = None
-            if correlation_id:
-                lead = db.query(Lead).filter(Lead.correlation_id == correlation_id).first()
-            if lead is None and customer_email:
-                lead = db.query(Lead).filter(Lead.email == customer_email).first()
+            agreement.signing_status = AgreementStatus.PAID
+            agreement.stripe_transaction_id = str(stripe_tx_id)
+            _append_agreement_log(agreement, "PAY", f"Stripe payment confirmed; tx={stripe_tx_id}")
+            db.add(agreement)
+
+            lead = db.query(Lead).filter(Lead.correlation_id == correlation_id).first()
             if lead:
                 lead.status = LeadStatus.ACTIVE_CLIENT
                 _append_lead_log(
@@ -792,6 +871,9 @@ def reply_webhook():
 
 @app.post("/automation/start")
 def automation_start():
+    auth_response = _require_admin_auth()
+    if auth_response:
+        return auth_response
     payload = request.get_json(force=True, silent=True) or {}
     if payload.get("niche"):
         set_setting("last_niche", str(payload.get("niche")))
@@ -807,6 +889,9 @@ def automation_start():
 
 @app.post("/automation/stop")
 def automation_stop():
+    auth_response = _require_admin_auth()
+    if auth_response:
+        return auth_response
     stop_automation()
     return jsonify({"ok": True, **automation_status()})
 
@@ -821,6 +906,9 @@ def automation_next_target():
     """
     Manually rotate to a new random city+niche target.
     """
+    auth_response = _require_admin_auth()
+    if auth_response:
+        return auth_response
     try:
         target = get_random_target(
             last_location=get_setting("last_location", ""),
@@ -843,6 +931,9 @@ def automation_next_target():
 
 @app.post("/automation/run-once")
 def automation_run_once():
+    auth_response = _require_admin_auth()
+    if auth_response:
+        return auth_response
     payload = request.get_json(force=True, silent=True) or {}
     niche = (payload.get("niche") or get_setting("last_niche", "")).strip() or None
     location = (payload.get("location") or get_setting("last_location", "")).strip() or None
@@ -861,6 +952,9 @@ def automation_run_once():
 
 @app.post("/reports/daily/send")
 def send_daily_report():
+    auth_response = _require_admin_auth()
+    if auth_response:
+        return auth_response
     result = create_and_send_daily_report(send_email=True)
     return jsonify({"ok": True, **result})
 
@@ -890,6 +984,9 @@ def automation_errors():
     """
     Recent actionable errors from automation runs and failed message events.
     """
+    auth_response = _require_admin_auth()
+    if auth_response:
+        return auth_response
     try:
         with get_session() as db:
             run_errors = (
@@ -940,6 +1037,9 @@ def automation_errors():
 
 @app.get("/system/logs")
 def system_logs():
+    auth_response = _require_admin_auth()
+    if auth_response:
+        return auth_response
     try:
         with get_session() as db:
             rows = db.query(SystemLog).order_by(SystemLog.id.desc()).limit(20).all()
@@ -969,6 +1069,9 @@ def retry_last_failed():
     """
     One-click retry path for last failed automation run using current settings.
     """
+    auth_response = _require_admin_auth()
+    if auth_response:
+        return auth_response
     try:
         niche = get_setting("last_niche", "").strip() or None
         location = get_setting("last_location", "").strip() or None
@@ -1063,6 +1166,9 @@ def sanitize_notes():
     """
     Remove legacy personal references from notes/audit logs.
     """
+    auth_response = _require_admin_auth()
+    if auth_response:
+        return auth_response
     banned = ["dad", "father", "family", "personal brand", "stevie", "san antonio"]
     cleaned = 0
     with get_session() as db:
@@ -1195,4 +1301,4 @@ def handle_404(_e):
 if __name__ == "__main__":
     init_db()
     port = int(os.environ.get("PORT", 8080))
-    app.run(host="0.0.0.0", port=port, debug=True)
+    app.run(host="0.0.0.0", port=port, debug=_flask_debug_enabled())
