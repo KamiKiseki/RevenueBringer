@@ -29,6 +29,11 @@ def _webhook_base_url() -> str:
     return os.getenv("WEBHOOK_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
 
 
+def _admin_headers() -> dict[str, str]:
+    token = os.getenv("ADMIN_API_TOKEN", "").strip()
+    return {"X-Admin-Token": token} if token else {}
+
+
 class State(rx.State):
     """Stateful brain: UI binds here; DB + scout/outreach run inside these methods."""
 
@@ -234,7 +239,12 @@ class State(rx.State):
             "simulate": bool(self.simulate_mode),
         }
         try:
-            resp = requests.post(f"{_webhook_base_url()}/automation/{endpoint}", json=payload, timeout=20)
+            resp = requests.post(
+                f"{_webhook_base_url()}/automation/{endpoint}",
+                json=payload,
+                headers=_admin_headers(),
+                timeout=20,
+            )
             if resp.status_code < 300:
                 data = resp.json()
                 self.automation_running = bool(data.get("enabled", False))
@@ -250,7 +260,11 @@ class State(rx.State):
     def global_killswitch(self):
         """Immediate hard stop for automation loop."""
         try:
-            resp = requests.post(f"{_webhook_base_url()}/automation/stop", timeout=20)
+            resp = requests.post(
+                f"{_webhook_base_url()}/automation/stop",
+                headers=_admin_headers(),
+                timeout=20,
+            )
             if resp.status_code < 300:
                 self.automation_running = False
                 self.system_message = "Global killswitch activated. Automation is now STOPPED."
@@ -269,7 +283,12 @@ class State(rx.State):
             "send_report": False,
         }
         try:
-            resp = requests.post(f"{_webhook_base_url()}/automation/run-once", json=payload, timeout=60)
+            resp = requests.post(
+                f"{_webhook_base_url()}/automation/run-once",
+                json=payload,
+                headers=_admin_headers(),
+                timeout=60,
+            )
             data = resp.json()
             if resp.status_code < 300 and data.get("ok"):
                 self.system_message = (
@@ -287,7 +306,11 @@ class State(rx.State):
 
     def send_daily_report_now(self):
         try:
-            resp = requests.post(f"{_webhook_base_url()}/reports/daily/send", timeout=30)
+            resp = requests.post(
+                f"{_webhook_base_url()}/reports/daily/send",
+                headers=_admin_headers(),
+                timeout=30,
+            )
             data = resp.json()
             if resp.status_code < 300 and data.get("ok"):
                 self.system_message = f"Daily report sent ({data.get('status', 'ok')})."
@@ -299,7 +322,11 @@ class State(rx.State):
 
     def force_next_target(self):
         try:
-            resp = requests.post(f"{_webhook_base_url()}/automation/next-target", timeout=20)
+            resp = requests.post(
+                f"{_webhook_base_url()}/automation/next-target",
+                headers=_admin_headers(),
+                timeout=20,
+            )
             if resp.status_code < 300:
                 data = resp.json()
                 tgt = data.get("target") or {}
@@ -316,7 +343,11 @@ class State(rx.State):
 
     def retry_last_failed(self):
         try:
-            resp = requests.post(f"{_webhook_base_url()}/automation/retry-last-failed", timeout=90)
+            resp = requests.post(
+                f"{_webhook_base_url()}/automation/retry-last-failed",
+                headers=_admin_headers(),
+                timeout=90,
+            )
             data = resp.json()
             if resp.status_code < 300 and data.get("ok"):
                 self.system_message = "Retry executed successfully."
@@ -437,7 +468,7 @@ class State(rx.State):
 
         # error safety net feed
         try:
-            e = requests.get(f"{base}/automation/errors", timeout=15)
+            e = requests.get(f"{base}/automation/errors", headers=_admin_headers(), timeout=15)
             if e.status_code < 300:
                 data = e.json()
                 out: list[dict[str, str]] = []
@@ -463,7 +494,7 @@ class State(rx.State):
 
         # system logs feed
         try:
-            logs = requests.get(f"{base}/system/logs", timeout=15)
+            logs = requests.get(f"{base}/system/logs", headers=_admin_headers(), timeout=15)
             if logs.status_code < 300:
                 payload = logs.json()
                 rows: list[dict[str, str]] = []
